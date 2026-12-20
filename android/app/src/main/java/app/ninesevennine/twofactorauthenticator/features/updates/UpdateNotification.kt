@@ -5,14 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import app.ninesevennine.twofactorauthenticator.Main
 import app.ninesevennine.twofactorauthenticator.R
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -106,17 +104,11 @@ internal object UpdateNotification {
         notificationManagerCompat.notify(NOTIFICATION_ID, notification)
     }
 
-    private fun launchMainPendingIntent(context: Context): PendingIntent {
-        val launchIntent = Intent(context, Main::class.java).apply {
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        return PendingIntent.getActivity(
+    private fun launchMainPendingIntent(context: Context): PendingIntent =
+        PendingIntent.getActivity(
             context,
             REQUEST_CODE,
-            launchIntent,
+            UpdateMainLauncher.intent(context),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-    }
 }

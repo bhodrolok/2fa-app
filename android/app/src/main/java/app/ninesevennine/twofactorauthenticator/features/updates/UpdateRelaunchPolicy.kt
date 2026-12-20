@@ -16,12 +16,17 @@ internal object UpdateRelaunchPolicy {
         initiatingPackageName: String?,
         lastUpdateTimeMillis: Long?,
         nowMillis: Long,
+        resolvedInstallerPackageName: String? = null,
     ): UpdateRelaunchDecision {
         if (marker != null) {
+            val initiatorEligible = initiatingPackageName == null ||
+                initiatingPackageName == packageName ||
+                (resolvedInstallerPackageName != null &&
+                    initiatingPackageName == resolvedInstallerPackageName)
             val markedSelfUpdate = marker.packageName == packageName &&
                 marker.versionName == installedVersionName &&
                 isRecent(marker.initiatedAtMillis, nowMillis) &&
-                (initiatingPackageName == null || initiatingPackageName == packageName)
+                initiatorEligible
             return if (markedSelfUpdate) {
                 UpdateRelaunchDecision.LaunchFromMarker
             } else {

@@ -63,6 +63,78 @@ class UpdateRelaunchPolicyTest {
     }
 
     @Test
+    fun launchesFromMarkerWhenResolvedSystemInstallerActsAsInitiator() {
+        val decision = UpdateRelaunchPolicy.decide(
+            packageName = packageName,
+            installedVersionName = installedVersionName,
+            marker = UpdateRelaunchMarker(
+                packageName = packageName,
+                versionName = installedVersionName,
+                initiatedAtMillis = nowMillis - 1_000L,
+            ),
+            initiatingPackageName = "com.google.android.packageinstaller",
+            lastUpdateTimeMillis = nowMillis,
+            nowMillis = nowMillis,
+            resolvedInstallerPackageName = "com.google.android.packageinstaller",
+        )
+
+        assertEquals(UpdateRelaunchDecision.LaunchFromMarker, decision)
+    }
+
+    @Test
+    fun rejectsStaleMarkerEvenWhenResolvedSystemInstallerActsAsInitiator() {
+        val decision = UpdateRelaunchPolicy.decide(
+            packageName = packageName,
+            installedVersionName = installedVersionName,
+            marker = UpdateRelaunchMarker(
+                packageName = packageName,
+                versionName = installedVersionName,
+                initiatedAtMillis = nowMillis - UpdateRelaunchPolicy.RECENT_INSTALL_WINDOW_MS - 1L,
+            ),
+            initiatingPackageName = "com.google.android.packageinstaller",
+            lastUpdateTimeMillis = nowMillis,
+            nowMillis = nowMillis,
+            resolvedInstallerPackageName = "com.google.android.packageinstaller",
+        )
+
+        assertEquals(UpdateRelaunchDecision.DoNotLaunch, decision)
+    }
+
+    @Test
+    fun rejectsMarkerWhenDifferentSystemPackageActsAsInitiator() {
+        val decision = UpdateRelaunchPolicy.decide(
+            packageName = packageName,
+            installedVersionName = installedVersionName,
+            marker = UpdateRelaunchMarker(
+                packageName = packageName,
+                versionName = installedVersionName,
+                initiatedAtMillis = nowMillis - 1_000L,
+            ),
+            initiatingPackageName = "com.android.vending",
+            lastUpdateTimeMillis = nowMillis,
+            nowMillis = nowMillis,
+            resolvedInstallerPackageName = "com.google.android.packageinstaller",
+        )
+
+        assertEquals(UpdateRelaunchDecision.DoNotLaunch, decision)
+    }
+
+    @Test
+    fun rejectsResolvedSystemInstallerLegacyUpdateWithoutMarker() {
+        val decision = UpdateRelaunchPolicy.decide(
+            packageName = packageName,
+            installedVersionName = installedVersionName,
+            marker = null,
+            initiatingPackageName = "com.google.android.packageinstaller",
+            lastUpdateTimeMillis = nowMillis,
+            nowMillis = nowMillis,
+            resolvedInstallerPackageName = "com.google.android.packageinstaller",
+        )
+
+        assertEquals(UpdateRelaunchDecision.DoNotLaunch, decision)
+    }
+
+    @Test
     fun rejectsStaleMarkerWithoutLegacySelfUpdateEvidence() {
         val decision = UpdateRelaunchPolicy.decide(
             packageName = packageName,

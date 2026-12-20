@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="update_install_background">#FCFCFC</color>
+    <string name="update_install_loading">Installing update…</string>
+    <style name="Theme.TwoFactorAuthenticator.UpdateInstall" parent="Theme.TwoFactorAuthenticator">
+        <item name="android:windowBackground">@color/update_install_background</item>
+    </style>
+</resources>

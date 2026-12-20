@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import app.ninesevennine.twofactorauthenticator.BuildConfig
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,12 +15,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+sealed interface UpdateInstallVerification {
+    data class Ready(val apkFile: File) : UpdateInstallVerification
+    data class Failed(val message: String) : UpdateInstallVerification
+}
+
 /**
  * Manual in-app OTA update coordinator.
  *
  * Nothing runs at construction or when the About/Settings UI opens. The UI
  * calls [checkForUpdates] only after an explicit user action, then
- * [downloadAndVerify], and finally [installReadyUpdate].
+ * [downloadAndVerify], and finally [requestInstall].
  */
 object UpdateManager {
     private const val TAG = "UpdateManager"
@@ -37,6 +43,8 @@ object UpdateManager {
     private val installLock = Any()
     private var nextInstallToken = NO_PENDING_INSTALL
     private var pendingInstallToken = NO_PENDING_INSTALL
+    private var pendingInstallRequestId: String? = null
+    private var pendingInstallStartedAtMillis = 0L
 
     /** Resets UI state to idle without performing any network request. */
     fun reset() {
@@ -52,7 +60,7 @@ object UpdateManager {
         context: Context,
         includePrereleases: Boolean = false,
     ): UpdateState = operationMutex.withLock {
-        if (hasPendingInstall()) return@withLock _state.value
+        if (hasPendingInstall(context)) return@withLock _state.value
         withContext(Dispatchers.IO) {
             _state.value = UpdateState.Checking
             try {
@@ -85,7 +93,7 @@ object UpdateManager {
         context: Context,
         available: UpdateState.Available? = null,
     ): UpdateState = operationMutex.withLock {
-        if (hasPendingInstall()) return@withLock _state.value
+        if (hasPendingInstall(context)) return@withLock _state.value
         withContext(Dispatchers.IO) {
             val target = available ?: (_state.value as? UpdateState.Available)
             if (target == null) {
@@ -182,119 +190,255 @@ object UpdateManager {
     }
 
     /**
-     * Verify and hand off a [UpdateState.ReadyToInstall] APK to the Android
-     * PackageInstaller session flow. Runs on [Dispatchers.IO] under the OTA
-     * operation mutex so downloads cannot modify/delete the file while its
-     * bytes are copied into the installer session. The system package
-     * installer owns user confirmation.
+     * Reserve the single pending install and persist its private handoff
+     * metadata before the foreground install activity is opened. Verification
+     * stays in the activity so the loading screen appears immediately after
+     * the user taps Install.
      */
-    suspend fun installReadyUpdate(
-        context: Context,
-        ready: UpdateState.ReadyToInstall? = null,
-    ): InstallLaunchResult = operationMutex.withLock {
-        if (hasPendingInstall()) {
-            return@withLock InstallLaunchResult.Failed(
-                "An update installation is already pending"
-            )
+    fun requestInstall(context: Context): InstallLaunchResult {
+        reconcilePendingInstall(context)
+        val ready = _state.value as? UpdateState.ReadyToInstall
+            ?: return InstallLaunchResult.Failed("No verified update is ready to install")
+        if (!ApkInstaller.hasInstallPermission(context)) {
+            return InstallLaunchResult.NeedsInstallPermission
         }
+
         val token = ++nextInstallToken
-        var committed = false
-        try {
-            withContext(Dispatchers.IO) {
-                val target = ready ?: (_state.value as? UpdateState.ReadyToInstall)
-                if (target == null) {
-                    return@withContext InstallLaunchResult.Failed(
-                        "No verified update is ready to install"
-                    )
-                }
+        val requestId = UUID.randomUUID().toString()
+        val requestedAt = System.currentTimeMillis()
+        if (!beginPendingInstall(token, requestId, requestedAt)) {
+            return InstallLaunchResult.Failed("An update installation is already pending")
+        }
+        UpdateRelaunchStore.clear(context)
+        if (!UpdateInstallStore.writePending(
+                context,
+                requestId,
+                ready.versionName,
+                requestedAt,
+            )
+        ) {
+            clearPendingInstall(token)
+            UpdateRelaunchStore.clear(context)
+            val message = "Unable to prepare update installation"
+            _state.value = UpdateState.Error(message)
+            return InstallLaunchResult.Failed(message)
+        }
+        return InstallLaunchResult.Started
+    }
 
-                val updatesDir = try {
-                    updatesDirectory(context).canonicalFile
-                } catch (e: Exception) {
-                    return@withContext InstallLaunchResult.Failed(
-                        "Unable to resolve updates directory"
-                    )
-                }
-                val apkFile = try {
-                    File(target.apkPath).canonicalFile
-                } catch (e: Exception) {
-                    return@withContext InstallLaunchResult.Failed(
-                        "Unable to resolve update APK path"
-                    )
-                }
+    fun installActivityIntent(context: Context): Intent =
+        Intent(context, UpdateInstallActivity::class.java)
 
-                if (apkFile.parentFile != updatesDir) {
-                    val message = "Update APK is outside the updates directory"
-                    _state.value = UpdateState.Error(message)
-                    return@withContext InstallLaunchResult.Failed(message)
-                }
-                if (!apkFile.isFile) {
-                    val message = "Update APK file is missing"
-                    _state.value = UpdateState.Error(message)
-                    return@withContext InstallLaunchResult.Failed(message)
-                }
+    fun abortInstallLaunch(context: Context, message: String) {
+        val requestId = synchronized(installLock) { pendingInstallRequestId }
+        if (requestId != null && !isCurrentPendingRequest(context, requestId)) return
+        if (requestId != null) UpdateInstallStore.clearForRequest(context, requestId)
+        UpdateRelaunchStore.clear(context)
+        synchronized(installLock) {
+            pendingInstallToken = NO_PENDING_INSTALL
+            pendingInstallRequestId = null
+            pendingInstallStartedAtMillis = 0L
+        }
+        _state.value = UpdateState.Error(message)
+    }
 
-                when (
-                    val verification = ApkSignatureVerifier.verify(
-                        context = context,
-                        apkFile = apkFile,
-                        expectedVersionName = target.versionName,
-                    )
-                ) {
-                    VerificationResult.Valid -> Unit
-                    is VerificationResult.Invalid -> {
-                        val message = "Update verification failed: ${verification.reason}"
-                        _state.value = UpdateState.Error(message)
-                        return@withContext InstallLaunchResult.Failed(message)
-                    }
-                }
+    fun onInstallSucceeded(context: Context, requestId: String) {
+        if (!isCurrentPendingRequest(context, requestId)) return
+        UpdateInstallStore.clearForRequest(context, requestId)
+        synchronized(installLock) {
+            if (pendingInstallRequestId != null && pendingInstallRequestId != requestId) return
+            pendingInstallToken = NO_PENDING_INSTALL
+            pendingInstallRequestId = null
+            pendingInstallStartedAtMillis = 0L
+            _state.value = UpdateState.Idle
+        }
+    }
 
-                if (!beginPendingInstall(token)) {
-                    return@withContext InstallLaunchResult.Failed(
-                        "An update installation is already pending"
-                    )
+    fun onInstallCancelled(context: Context, requestId: String, versionName: String?) {
+        if (!isCurrentPendingRequest(context, requestId)) return
+        UpdateInstallStore.clearForRequest(context, requestId)
+        UpdateRelaunchStore.clear(context)
+        synchronized(installLock) {
+            if (pendingInstallRequestId != null && pendingInstallRequestId != requestId) return
+            pendingInstallToken = NO_PENDING_INSTALL
+            pendingInstallRequestId = null
+            pendingInstallStartedAtMillis = 0L
+            val current = _state.value
+            val ready = versionName?.let { readyStateFromDisk(context, it) }
+            if (ready != null) {
+                if (current !is UpdateState.ReadyToInstall || current.versionName != ready.versionName) {
+                    _state.value = ready
                 }
-
-                val result = ApkInstaller.install(
-                    context = context.applicationContext,
-                    apkFile = apkFile,
-                    targetVersionName = target.versionName,
-                    onCommitted = { committed = true },
-                    onSuccess = {
-                        completePendingInstall(token, UpdateState.Idle)
-                    },
-                    onFailure = { message ->
-                        completePendingInstall(
-                            token,
-                            UpdateState.Error("Update install failed: $message"),
-                        )
-                    },
-                )
-                when (result) {
-                    InstallLaunchResult.Started -> result
-                    InstallLaunchResult.NeedsInstallPermission -> {
-                        clearPendingInstall(token)
-                        result
-                    }
-                    is InstallLaunchResult.Failed -> {
-                        completePendingInstall(token, UpdateState.Error(result.message))
-                        result
-                    }
-                }
+            } else if (current is UpdateState.ReadyToInstall && current.versionName == versionName) {
+                _state.value = UpdateState.Idle
             }
-        } catch (e: CancellationException) {
-            if (!committed) clearPendingInstall(token)
-            throw e
-        } catch (e: Exception) {
-            if (!committed) {
-                clearPendingInstall(token)
-                Log.e(TAG, "installReadyUpdate failed", e)
-                val message = describeError(e, "Update install failed")
-                _state.value = UpdateState.Error(message)
-                InstallLaunchResult.Failed(message)
+        }
+    }
+
+    fun onInstallFailed(context: Context, requestId: String, message: String) {
+        if (!isCurrentPendingRequest(context, requestId)) return
+        UpdateInstallStore.clearForRequest(context, requestId)
+        UpdateRelaunchStore.clear(context)
+        synchronized(installLock) {
+            if (pendingInstallRequestId != null && pendingInstallRequestId != requestId) return
+            pendingInstallToken = NO_PENDING_INSTALL
+            pendingInstallRequestId = null
+            pendingInstallStartedAtMillis = 0L
+        }
+        _state.value = UpdateState.Error(message)
+    }
+
+    /**
+     * Reconciles a pending install using the install task ID persisted by the
+     * foreground activity and the app tasks that still exist. A confirmed-live
+     * task keeps its reservation until completion or task removal; a confirmed
+     * missing task clears immediately. Unknown/missing task state falls back to
+     * the bounded pending timeout.
+     */
+    internal fun reconcilePendingInstall(context: Context): PendingInstallReconciliation {
+        val nowMillis = System.currentTimeMillis()
+        val pending = UpdateInstallStore.read(context)
+        if (pending == null) {
+            val staleMemory = synchronized(installLock) {
+                pendingInstallToken != NO_PENDING_INSTALL &&
+                    UpdateInstallPolicy.shouldExpirePendingInstall(
+                        reconciliation = PendingInstallReconciliation.Unknown,
+                        startedAtMillis = pendingInstallStartedAtMillis,
+                        nowMillis = nowMillis,
+                    )
+            }
+            if (staleMemory) {
+                synchronized(installLock) {
+                    pendingInstallToken = NO_PENDING_INSTALL
+                    pendingInstallRequestId = null
+                    pendingInstallStartedAtMillis = 0L
+                }
+                return PendingInstallReconciliation.Clear
+            }
+            return PendingInstallReconciliation.Unknown
+        }
+
+        val taskReconciliation = UpdateInstallPolicy.reconcilePendingTask(
+            persistedTaskId = pending.taskId,
+            activeTaskIds = UpdateTaskTracker.activeTaskIds(context),
+        )
+        if (taskReconciliation == PendingInstallReconciliation.Unknown) {
+            if (!UpdateInstallPolicy.shouldExpirePendingInstall(
+                    reconciliation = PendingInstallReconciliation.Unknown,
+                    startedAtMillis = pending.requestedAtMillis,
+                    nowMillis = nowMillis,
+                )
+            ) {
+                ensurePendingReservation(pending)
+                return PendingInstallReconciliation.Unknown
+            }
+        } else if (taskReconciliation == PendingInstallReconciliation.Keep) {
+            ensurePendingReservation(pending)
+            return PendingInstallReconciliation.Keep
+        }
+
+        val mismatchedRequest = synchronized(installLock) {
+            if (pendingInstallToken != NO_PENDING_INSTALL &&
+                pendingInstallRequestId != null &&
+                pendingInstallRequestId != pending.requestId
+            ) {
+                true
             } else {
-                Log.e(TAG, "installReadyUpdate failed after commit", e)
-                InstallLaunchResult.Started
+                pendingInstallToken = NO_PENDING_INSTALL
+                pendingInstallRequestId = null
+                pendingInstallStartedAtMillis = 0L
+                false
+            }
+        }
+        if (mismatchedRequest) return PendingInstallReconciliation.Unknown
+        UpdateInstallStore.clearForRequest(context, pending.requestId)
+        val marker = UpdateRelaunchStore.read(context)
+        if (marker != null &&
+            marker.packageName == context.packageName &&
+            marker.versionName == pending.versionName
+        ) {
+            UpdateRelaunchStore.clear(context)
+        }
+        val ready = readyStateFromDisk(context, pending.versionName)
+        if (ready != null) {
+            _state.value = ready
+        } else if ((_state.value as? UpdateState.ReadyToInstall)?.versionName == pending.versionName) {
+            _state.value = UpdateState.Idle
+        }
+        return PendingInstallReconciliation.Clear
+    }
+
+    private fun ensurePendingReservation(pending: PendingUpdateInstall) {
+        synchronized(installLock) {
+            if (pendingInstallToken == NO_PENDING_INSTALL) {
+                pendingInstallToken = ++nextInstallToken
+                pendingInstallRequestId = pending.requestId
+                pendingInstallStartedAtMillis = pending.requestedAtMillis
+            }
+        }
+    }
+
+    /**
+     * Re-verify the private update APK before handing it to the system
+     * installer. The path is derived only from the private pending request;
+     * package name, version, version code and pinned signing certificate are
+     * checked again here.
+     */
+    suspend fun verifyPendingInstall(
+        context: Context,
+        versionName: String,
+    ): UpdateInstallVerification = operationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val target = SemVer.parse(versionName)
+                ?: return@withContext UpdateInstallVerification.Failed(
+                    "Update version is invalid"
+                )
+            val updatesDir = try {
+                updatesDirectory(context).canonicalFile
+            } catch (e: Exception) {
+                return@withContext UpdateInstallVerification.Failed(
+                    "Unable to resolve updates directory"
+                )
+            }
+            val apkName = ReleaseMetadata.apkAssetName(target.versionName)
+            val apkFile = try {
+                File(updatesDir, apkName).canonicalFile
+            } catch (e: Exception) {
+                return@withContext UpdateInstallVerification.Failed(
+                    "Unable to resolve update APK path"
+                )
+            }
+            if (apkFile.parentFile != updatesDir || apkFile.name != apkName) {
+                return@withContext UpdateInstallVerification.Failed(
+                    "Update APK is outside the updates directory"
+                )
+            }
+            if (!apkFile.isFile) {
+                return@withContext UpdateInstallVerification.Failed(
+                    "Update APK file is missing"
+                )
+            }
+            if (apkFile.length() <= 0L) {
+                return@withContext UpdateInstallVerification.Failed(
+                    "Update APK file is empty"
+                )
+            }
+            if (apkFile.length() > MAX_APK_BYTES) {
+                return@withContext UpdateInstallVerification.Failed(
+                    "Update APK file is too large"
+                )
+            }
+            when (
+                val verification = ApkSignatureVerifier.verify(
+                    context = context,
+                    apkFile = apkFile,
+                    expectedVersionName = target.versionName,
+                )
+            ) {
+                VerificationResult.Valid -> UpdateInstallVerification.Ready(apkFile)
+                is VerificationResult.Invalid -> UpdateInstallVerification.Failed(
+                    "Update verification failed: ${verification.reason}"
+                )
             }
         }
     }
@@ -307,15 +451,24 @@ object UpdateManager {
     fun installPermissionSettingsIntent(context: Context): Intent =
         ApkInstaller.unknownSourcesSettingsIntent(context)
 
-    private fun hasPendingInstall(): Boolean = synchronized(installLock) {
-        pendingInstallToken != NO_PENDING_INSTALL
+    private fun hasPendingInstall(context: Context): Boolean {
+        reconcilePendingInstall(context)
+        return synchronized(installLock) {
+            pendingInstallToken != NO_PENDING_INSTALL
+        }
     }
 
-    private fun beginPendingInstall(token: Long): Boolean = synchronized(installLock) {
+    private fun beginPendingInstall(
+        token: Long,
+        requestId: String,
+        nowMillis: Long,
+    ): Boolean = synchronized(installLock) {
         if (pendingInstallToken != NO_PENDING_INSTALL) {
             false
         } else {
             pendingInstallToken = token
+            pendingInstallRequestId = requestId
+            pendingInstallStartedAtMillis = nowMillis
             true
         }
     }
@@ -324,17 +477,39 @@ object UpdateManager {
         synchronized(installLock) {
             if (pendingInstallToken == token) {
                 pendingInstallToken = NO_PENDING_INSTALL
+                pendingInstallRequestId = null
+                pendingInstallStartedAtMillis = 0L
             }
         }
     }
 
-    private fun completePendingInstall(token: Long, terminalState: UpdateState) {
-        synchronized(installLock) {
-            if (pendingInstallToken == token) {
-                _state.value = terminalState
-                pendingInstallToken = NO_PENDING_INSTALL
-            }
+    private fun isCurrentPendingRequest(context: Context, requestId: String): Boolean {
+        val memoryMatches = synchronized(installLock) {
+            pendingInstallRequestId == null || pendingInstallRequestId == requestId
         }
+        return memoryMatches && UpdateInstallStore.isCurrent(context, requestId)
+    }
+
+    private fun readyStateFromDisk(
+        context: Context,
+        versionName: String,
+    ): UpdateState.ReadyToInstall? {
+        val version = SemVer.parse(versionName) ?: return null
+        if (!UpdateInstallPolicy.canRestoreReadyVersion(versionName, BuildConfig.VERSION_NAME)) {
+            return null
+        }
+        return runCatching {
+            val updatesDir = updatesDirectory(context).canonicalFile
+            val apkName = ReleaseMetadata.apkAssetName(version.versionName)
+            val apkFile = File(updatesDir, apkName).canonicalFile
+            if (apkFile.parentFile != updatesDir || apkFile.name != apkName) {
+                null
+            } else if (!apkFile.isFile) {
+                null
+            } else {
+                UpdateState.ReadyToInstall(apkFile.absolutePath, version.versionName)
+            }
+        }.getOrNull()
     }
 
     private fun validateReleaseTarget(target: UpdateState.Available) {
