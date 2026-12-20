@@ -8,6 +8,6 @@ internal object UpdateTaskTracker {
     fun activeTaskIds(context: Context): Set<Int>? = runCatching {
         val activityManager = context.getSystemService(ActivityManager::class.java)
             ?: return@runCatching null
-        activityManager.appTasks.map { it.taskInfo.taskId }.toSet()
+        activityManager.appTasks.mapNotNull { it.taskInfo?.taskId }.toSet()
     }.getOrNull()
 }
