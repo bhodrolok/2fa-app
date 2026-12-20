@@ -28,11 +28,15 @@ object UpdateManager {
     private const val MAX_CHECKSUM_BYTES = 4 * 1024
     private const val MAX_ERROR_LENGTH = 240
     private const val COMPLETE_PROGRESS = 100
+    private const val NO_PENDING_INSTALL = 0L
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
     private val operationMutex = Mutex()
+    private val installLock = Any()
+    private var nextInstallToken = NO_PENDING_INSTALL
+    private var pendingInstallToken = NO_PENDING_INSTALL
 
     /** Resets UI state to idle without performing any network request. */
     fun reset() {
@@ -48,6 +52,7 @@ object UpdateManager {
         context: Context,
         includePrereleases: Boolean = false,
     ): UpdateState = operationMutex.withLock {
+        if (hasPendingInstall()) return@withLock _state.value
         withContext(Dispatchers.IO) {
             _state.value = UpdateState.Checking
             try {
@@ -80,6 +85,7 @@ object UpdateManager {
         context: Context,
         available: UpdateState.Available? = null,
     ): UpdateState = operationMutex.withLock {
+        if (hasPendingInstall()) return@withLock _state.value
         withContext(Dispatchers.IO) {
             val target = available ?: (_state.value as? UpdateState.Available)
             if (target == null) {
@@ -186,6 +192,13 @@ object UpdateManager {
         context: Context,
         ready: UpdateState.ReadyToInstall? = null,
     ): InstallLaunchResult = operationMutex.withLock {
+        if (hasPendingInstall()) {
+            return@withLock InstallLaunchResult.Failed(
+                "An update installation is already pending"
+            )
+        }
+        val token = ++nextInstallToken
+        var committed = false
         try {
             withContext(Dispatchers.IO) {
                 val target = ready ?: (_state.value as? UpdateState.ReadyToInstall)
@@ -236,23 +249,52 @@ object UpdateManager {
                     }
                 }
 
-                val result = ApkInstaller.install(context, apkFile) { message ->
-                    if (_state.value is UpdateState.ReadyToInstall) {
-                        _state.value = UpdateState.Error("Update install failed: $message")
+                if (!beginPendingInstall(token)) {
+                    return@withContext InstallLaunchResult.Failed(
+                        "An update installation is already pending"
+                    )
+                }
+
+                val result = ApkInstaller.install(
+                    context = context.applicationContext,
+                    apkFile = apkFile,
+                    onCommitted = { committed = true },
+                    onSuccess = {
+                        completePendingInstall(token, UpdateState.Idle)
+                    },
+                    onFailure = { message ->
+                        completePendingInstall(
+                            token,
+                            UpdateState.Error("Update install failed: $message"),
+                        )
+                    },
+                )
+                when (result) {
+                    InstallLaunchResult.Started -> result
+                    InstallLaunchResult.NeedsInstallPermission -> {
+                        clearPendingInstall(token)
+                        result
+                    }
+                    is InstallLaunchResult.Failed -> {
+                        completePendingInstall(token, UpdateState.Error(result.message))
+                        result
                     }
                 }
-                if (result is InstallLaunchResult.Failed) {
-                    _state.value = UpdateState.Error(result.message)
-                }
-                result
             }
         } catch (e: CancellationException) {
+            if (!committed) clearPendingInstall(token)
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "installReadyUpdate failed", e)
-            val message = describeError(e, "Update install failed")
-            _state.value = UpdateState.Error(message)
-            InstallLaunchResult.Failed(message)
+            if (!committed) {
+                clearPendingInstall(token)
+                Log.e(TAG, "installReadyUpdate failed", e)
+                val message = describeError(e, "Update install failed")
+                _state.value = UpdateState.Error(message)
+                InstallLaunchResult.Failed(message)
+            } else {
+                Log.e(TAG, "installReadyUpdate failed after commit", e)
+                InstallLaunchResult.Started
+            }
         }
     }
 
@@ -263,6 +305,36 @@ object UpdateManager {
     /** Settings intent for granting "install unknown apps" to this app. */
     fun installPermissionSettingsIntent(context: Context): Intent =
         ApkInstaller.unknownSourcesSettingsIntent(context)
+
+    private fun hasPendingInstall(): Boolean = synchronized(installLock) {
+        pendingInstallToken != NO_PENDING_INSTALL
+    }
+
+    private fun beginPendingInstall(token: Long): Boolean = synchronized(installLock) {
+        if (pendingInstallToken != NO_PENDING_INSTALL) {
+            false
+        } else {
+            pendingInstallToken = token
+            true
+        }
+    }
+
+    private fun clearPendingInstall(token: Long) {
+        synchronized(installLock) {
+            if (pendingInstallToken == token) {
+                pendingInstallToken = NO_PENDING_INSTALL
+            }
+        }
+    }
+
+    private fun completePendingInstall(token: Long, terminalState: UpdateState) {
+        synchronized(installLock) {
+            if (pendingInstallToken == token) {
+                _state.value = terminalState
+                pendingInstallToken = NO_PENDING_INSTALL
+            }
+        }
+    }
 
     private fun validateReleaseTarget(target: UpdateState.Available) {
         val version = SemVer.parse(target.versionName)

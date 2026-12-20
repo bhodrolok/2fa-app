@@ -54,6 +54,8 @@ object ApkInstaller {
     suspend fun install(
         context: Context,
         apkFile: File,
+        onCommitted: () -> Unit = {},
+        onSuccess: () -> Unit = {},
         onFailure: (String) -> Unit = {},
     ): InstallLaunchResult {
         if (!apkFile.isFile) {
@@ -120,12 +122,12 @@ object ApkInstaller {
                         PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                             val confirmation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 intent.getParcelableExtra(
-                                    PackageInstaller.EXTRA_INTENT,
+                                    Intent.EXTRA_INTENT,
                                     Intent::class.java,
                                 )
                             } else {
                                 @Suppress("DEPRECATION")
-                                intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT) as? Intent
+                                intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
                             }
                             if (confirmation == null) {
                                 unregisterReceiver(context, receiverRef)
@@ -143,6 +145,7 @@ object ApkInstaller {
                         }
                         PackageInstaller.STATUS_SUCCESS -> {
                             unregisterReceiver(context, receiverRef)
+                            onSuccess()
                         }
                         else -> {
                             unregisterReceiver(context, receiverRef)
@@ -172,23 +175,29 @@ object ApkInstaller {
 
             activeSession.commit(pendingIntent.intentSender)
             committed = true
+            onCommitted()
             return InstallLaunchResult.Started
         } catch (e: CancellationException) {
-            if (sessionId >= 0 && !committed) {
-                runCatching { packageInstaller.abandonSession(sessionId) }
-            }
-            if (receiverRegistered) {
-                unregisterReceiver(context, receiverRef)
+            if (!committed) {
+                if (sessionId >= 0) {
+                    runCatching { packageInstaller.abandonSession(sessionId) }
+                }
+                if (receiverRegistered) {
+                    unregisterReceiver(context, receiverRef)
+                }
             }
             throw e
         } catch (e: Exception) {
-            if (sessionId >= 0 && !committed) {
-                runCatching { packageInstaller.abandonSession(sessionId) }
+            if (!committed) {
+                if (sessionId >= 0) {
+                    runCatching { packageInstaller.abandonSession(sessionId) }
+                }
+                if (receiverRegistered) {
+                    unregisterReceiver(context, receiverRef)
+                }
+                return InstallLaunchResult.Failed("Unable to start Android package installer")
             }
-            if (receiverRegistered) {
-                unregisterReceiver(context, receiverRef)
-            }
-            return InstallLaunchResult.Failed("Unable to start Android package installer")
+            return InstallLaunchResult.Started
         } finally {
             val activeSession = session
             if (activeSession != null) {
