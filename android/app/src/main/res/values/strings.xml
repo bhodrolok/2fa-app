@@ -132,8 +132,7 @@
     <string name="whats_new_section_new">New</string>
     <string name="whats_new_section_fixes">Fixes</string>
     <string name="whats_new_section_improvements">Improvements</string>
-    <string name="whats_new_item_update_notification">After an update, tap the optional notification to reopen 2fa.</string>
-    <string name="whats_new_item_install_without_notifications">You can install updates without allowing notifications.</string>
+    <string name="whats_new_item_install_progress">See progress while installing in-app updates.</string>
     <plurals name="screen_main_showing_n_accounts">
         <item quantity="one">Showing %d account</item>
         <item quantity="other">Showing %d accounts</item>
