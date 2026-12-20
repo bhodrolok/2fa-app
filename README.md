@@ -21,6 +21,23 @@ This fork is adapted from [979/2fa](https://codeberg.org/979/2fa) and adds Andro
 - Current builds support ARM64 (`arm64-v8a`) devices.
 - On Android 12, the app uses the system language. In-app language overrides require Android 13 or newer.
 
+### Fork identity and installation
+
+Standard builds from this fork (used for GitHub releases) use the application ID `io.github.bhodrolok.twofactorauthenticator`. The Android/Kotlin namespace remains `app.ninesevennine.twofactorauthenticator`; the `accrescent` and `play` flavors keep their own application IDs.
+
+Because the fork has a different application ID and its own signing key, it cannot update an upstream `app.ninesevennine.twofactorauthenticator` installation in place, and upstream cannot update a fork installation in place. Android treats them as separate apps, so both can be installed side by side. To migrate to the fork:
+
+1. In the existing app, open **Settings -> Management -> Export** and save an encrypted `.2fa` export using a passphrase you will remember. **Export to Aegis** (`.json`) is an alternative.
+2. Install the fork APK.
+3. In the fork, open **Settings -> Management -> Import** (or **Import from Aegis**), select the exported file, and enter the passphrase.
+4. Verify the accounts work before uninstalling the old app.
+
+Android cloud backup is disabled by the app's data extraction rules, so do not rely on cloud backup to move accounts between package IDs. Manual export/import is the supported migration path. App preferences such as theme, icon packs, and passphrase or biometric settings are not part of the `.2fa` export and must be set up again.
+
+### Releases and versioning
+
+Fork releases use semantic versions (`MAJOR.MINOR.PATCH`, with optional `-beta.N`) as both the Gradle `versionName` and the Git tag prefix (`v<versionName>`). `versionCode` increases for every release. The current version is `1.2.3`, the semantic equivalent of upstream `1.2sp3`. See [docs/RELEASING.md](docs/RELEASING.md) for the versioning scheme, release validation, and build details.
+
 ### Tech Stack
 
 - **Kotlin and Jetpack Compose:** Native Android interface with Material 3 and Navigation Compose.
