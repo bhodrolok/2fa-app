@@ -81,6 +81,7 @@ import app.ninesevennine.twofactorauthenticator.rustInterface
 import app.ninesevennine.twofactorauthenticator.ui.InterVariable
 import app.ninesevennine.twofactorauthenticator.ui.elements.OtpCardMinimalistic
 import app.ninesevennine.twofactorauthenticator.ui.elements.OtpCardNormal
+import app.ninesevennine.twofactorauthenticator.ui.elements.WhatsNewHost
 import app.ninesevennine.twofactorauthenticator.utils.Config
 import app.ninesevennine.twofactorauthenticator.utils.Signals
 import app.ninesevennine.twofactorauthenticator.utils.Time
@@ -288,6 +289,8 @@ fun Main(navController: NavController) {
             navController.navigateOnce(EditRoute)
         }
     )
+
+    WhatsNewHost()
 }
 
 @Composable

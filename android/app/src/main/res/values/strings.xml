@@ -123,6 +123,13 @@
     <string name="import_error_body_invalid_format">We couldn\'t process this file. It appears to be corrupted, incomplete, or not a supported format.</string>
     <string name="import_error_title_unsupported_version">Unsupported version</string>
     <string name="import_error_body_unsupported_version">We couldn\'t process this file. It appears to be from a newer or outdated version."</string>
+    <string name="whats_new_title">What\'s new in %1$s</string>
+    <string name="whats_new_close">Close</string>
+    <string name="whats_new_section_new">New</string>
+    <string name="whats_new_section_fixes">Fixes</string>
+    <string name="whats_new_section_improvements">Improvements</string>
+    <string name="whats_new_item_summary">See a short summary after each update.</string>
+    <string name="whats_new_item_reopen">The app can reopen after an in-app update.</string>
     <plurals name="screen_main_showing_n_accounts">
         <item quantity="one">Showing %d account</item>
         <item quantity="other">Showing %d accounts</item>
