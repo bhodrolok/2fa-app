@@ -106,18 +106,15 @@ fun WhatsNewHost() {
 }
 
 // Update WHATS_NEW_VERSION together with the curated notes for each release.
-private const val WHATS_NEW_VERSION = "1.2.5"
+private const val WHATS_NEW_VERSION = "1.2.6"
 
 @Composable
 private fun curatedNotes(): WhatsNewNotes {
     if (BuildConfig.VERSION_NAME != WHATS_NEW_VERSION) return WhatsNewNotes()
 
     return WhatsNewNotes(
-        new = listOf(
-            stringResource(R.string.whats_new_item_update_notification),
-        ),
         improvements = listOf(
-            stringResource(R.string.whats_new_item_install_without_notifications),
+            stringResource(R.string.whats_new_item_install_progress),
         ),
     )
 }

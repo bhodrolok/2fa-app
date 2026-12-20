@@ -31,9 +31,9 @@ android {
         // versionCode must strictly increase for every release:
         // MAJOR * 100_000_000 + MINOR * 1_000_000 + PATCH * 1_000 + preRelease
         // where preRelease is 999 for stable releases and N for -beta.N.
-        // 1.2.5 -> 102005999.
-        versionCode = 102005999
-        versionName = "1.2.5"
+        // 1.2.6 -> 102006999.
+        versionCode = 102006999
+        versionName = "1.2.6"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
