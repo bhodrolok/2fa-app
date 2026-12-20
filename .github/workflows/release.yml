@@ -1,0 +1,522 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Rehearsal version (MAJOR.MINOR.PATCH[-beta.N]); defaults to versionName in android/app/build.gradle.kts"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep in sync with android/gradle/libs.versions.toml and appcore/Cargo.lock.
+  JAVA_VERSION: "25"
+  RUST_VERSION: "1.100.0"
+  RUST_TARGET: aarch64-linux-android
+  ANDROID_PLATFORM: "platforms;android-37.2"
+  ANDROID_BUILD_TOOLS_VERSION: "37.0.0"
+  ANDROID_NDK_VERSION: "30.0.16248370"
+  EXPECTED_APPLICATION_ID: "io.github.bhodrolok.twofactorauthenticator"
+  EXPECTED_MIN_SDK: "31"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build unsigned APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      is_release: ${{ steps.meta.outputs.is_release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate tag and application version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          GRADLE_FILE="android/app/build.gradle.kts"
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?$'
+
+          VERSION_NAME_COUNT="$(grep -cE '^[[:space:]]*versionName[[:space:]]*=' "$GRADLE_FILE" || true)"
+          if [[ "$VERSION_NAME_COUNT" -ne 1 ]]; then
+            echo "::error::Expected exactly one versionName in ${GRADLE_FILE}, found ${VERSION_NAME_COUNT}"
+            exit 1
+          fi
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$GRADLE_FILE")"
+          if [[ ! "$VERSION_NAME" =~ $SEMVER_RE ]]; then
+            echo "::error::versionName '${VERSION_NAME}' is not MAJOR.MINOR.PATCH[-beta.N]"
+            exit 1
+          fi
+
+          VERSION_CODE_COUNT="$(grep -cE '^[[:space:]]*versionCode[[:space:]]*=' "$GRADLE_FILE" || true)"
+          if [[ "$VERSION_CODE_COUNT" -ne 1 ]]; then
+            echo "::error::Expected exactly one versionCode in ${GRADLE_FILE}, found ${VERSION_CODE_COUNT}"
+            exit 1
+          fi
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$GRADLE_FILE")"
+          if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::versionCode '${VERSION_CODE}' must be a positive integer"
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ "${REF_TYPE:-}" != "tag" || "${REF_NAME:-}" != v* ]]; then
+              echo "::error::Release workflow push runs must be triggered by a v* tag, got ${REF_TYPE:-unknown} ${REF_NAME:-unknown}"
+              exit 1
+            fi
+            TAG_VERSION="${REF_NAME#v}"
+            if [[ ! "$TAG_VERSION" =~ $SEMVER_RE ]]; then
+              echo "::error::Tag '${REF_NAME}' does not match vMAJOR.MINOR.PATCH[-beta.N]"
+              exit 1
+            fi
+            if [[ "$TAG_VERSION" != "$VERSION_NAME" ]]; then
+              echo "::error::Tag/version mismatch: tag is '${REF_NAME}' (v${TAG_VERSION}) but versionName is '${VERSION_NAME}'"
+              exit 1
+            fi
+            VERSION="$TAG_VERSION"
+            IS_RELEASE="true"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            REQUESTED="${INPUT_VERSION:-}"
+            if [[ -n "$REQUESTED" ]]; then
+              REQUESTED="${REQUESTED#v}"
+              if [[ ! "$REQUESTED" =~ $SEMVER_RE ]]; then
+                echo "::error::Input version '${INPUT_VERSION}' is not MAJOR.MINOR.PATCH[-beta.N]"
+                exit 1
+              fi
+              if [[ "$REQUESTED" != "$VERSION_NAME" ]]; then
+                echo "::error::Rehearsal version mismatch: input is '${INPUT_VERSION}' but versionName is '${VERSION_NAME}'"
+                exit 1
+              fi
+            fi
+            VERSION="$VERSION_NAME"
+            IS_RELEASE="false"
+          else
+            echo "::error::Unsupported event '${EVENT_NAME}'"
+            exit 1
+          fi
+
+          echo "Validated version v${VERSION} (versionCode ${VERSION_CODE}); release=${IS_RELEASE}"
+          {
+            echo "version=${VERSION}"
+            echo "version_code=${VERSION_CODE}"
+            echo "is_release=${IS_RELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools ${{ env.ANDROID_PLATFORM }} build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }} ndk;${{ env.ANDROID_NDK_VERSION }}"
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        shell: bash
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal --target "${RUST_TARGET}"
+          rustup default "${RUST_VERSION}"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('appcore/Cargo.lock', 'appcore/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/jdks
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Build native appcore library
+        shell: bash
+        run: ./build_appcore.sh
+
+      - name: Build unsigned aligned Android APK
+        shell: bash
+        run: ./build_android.sh standard apk
+
+      - name: Upload unsigned APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: 2fa-app-unsigned-v${{ steps.meta.outputs.version }}-arm64-v8a
+          path: android/app/build/outputs/apk/standard/release/app-standard-release-unsigned-aligned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign and verify APK
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+    outputs:
+      cert_sha256: ${{ steps.verify.outputs.cert_sha256 }}
+    steps:
+      - name: Download unsigned APK artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: 2fa-app-unsigned-v${{ needs.build.outputs.version }}-arm64-v8a
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Check release signing configuration
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required secret in the 'release' environment: ${name}"
+              missing=1
+            fi
+          done
+          if [[ -z "${RELEASE_CERT_SHA256:-}" ]]; then
+            echo "::error::Missing required variable in the 'release' environment: RELEASE_CERT_SHA256"
+            missing=1
+          fi
+          if [[ "$missing" -ne 0 ]]; then
+            exit 1
+          fi
+
+          if [[ ! "$RELEASE_CERT_SHA256" =~ ^[0-9A-Fa-f:]+$ ]]; then
+            echo "::error::RELEASE_CERT_SHA256 must contain only hexadecimal characters and optional colons"
+            exit 1
+          fi
+          EXPECTED_CERT_SHA256="$(printf '%s' "$RELEASE_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -cd '0-9a-f')"
+          if [[ "${#EXPECTED_CERT_SHA256}" -ne 64 ]]; then
+            echo "::error::RELEASE_CERT_SHA256 must normalize to 64 hexadecimal characters (a SHA-256 digest)"
+            exit 1
+          fi
+          echo "EXPECTED_CERT_SHA256=${EXPECTED_CERT_SHA256}" >> "$GITHUB_ENV"
+
+      - name: Set up Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android build tools
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+
+      - name: Decode release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          rm -f "$KEYSTORE_PATH"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Sign release APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/apksigner"
+          UNSIGNED_ALIGNED_APK="$RUNNER_TEMP/unsigned/app-standard-release-unsigned-aligned.apk"
+          SIGNED_APK="$RUNNER_TEMP/2fa-app-v${VERSION}-arm64-v8a.apk"
+          test -f "$UNSIGNED_ALIGNED_APK"
+          test -f "$KEYSTORE_PATH"
+          rm -f "$SIGNED_APK"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$UNSIGNED_ALIGNED_APK"
+
+      - name: Verify signed APK and certificate fingerprint
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/apksigner"
+          ZIPALIGN="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/zipalign"
+          AAPT2="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/aapt2"
+          SIGNED_APK="$RUNNER_TEMP/2fa-app-v${VERSION}-arm64-v8a.apk"
+          VERIFY_OUTPUT_FILE="$RUNNER_TEMP/apksigner-verify.txt"
+          test -f "$SIGNED_APK"
+
+          "$ZIPALIGN" -c -P 16 4 "$SIGNED_APK"
+
+          if ! "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK" > "$VERIFY_OUTPUT_FILE" 2>&1; then
+            cat "$VERIFY_OUTPUT_FILE" >&2
+            echo "::error::apksigner verification failed"
+            exit 1
+          fi
+          cat "$VERIFY_OUTPUT_FILE"
+          VERIFY_OUTPUT="$(cat "$VERIFY_OUTPUT_FILE")"
+
+          if ! grep -qx 'Number of signers: 1' <<< "$VERIFY_OUTPUT"; then
+            echo "::error::Expected exactly one APK signer"
+            exit 1
+          fi
+          if ! grep -Eq '^Verified using v[23] scheme .*: true$' <<< "$VERIFY_OUTPUT"; then
+            echo "::error::APK is not verified with APK Signature Scheme v2 or v3"
+            exit 1
+          fi
+
+          ACTUAL_CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$VERIFY_OUTPUT" | head -n1 | tr '[:upper:]' '[:lower:]' | tr -cd '0-9a-f')"
+          if [[ "${#ACTUAL_CERT_SHA256}" -ne 64 ]]; then
+            echo "::error::Could not parse a SHA-256 certificate fingerprint from apksigner output"
+            exit 1
+          fi
+          if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::Signing certificate fingerprint mismatch"
+            echo "Expected: ${EXPECTED_CERT_SHA256}"
+            echo "Actual:   ${ACTUAL_CERT_SHA256}"
+            exit 1
+          fi
+          echo "Signing certificate SHA-256: ${ACTUAL_CERT_SHA256}"
+          echo "CERT_SHA256=${ACTUAL_CERT_SHA256}" >> "$GITHUB_ENV"
+          echo "cert_sha256=${ACTUAL_CERT_SHA256}" >> "$GITHUB_OUTPUT"
+
+          BADGING="$("$AAPT2" dump badging "$SIGNED_APK")"
+          PACKAGE_NAME="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          APK_VERSION_NAME="$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          APK_VERSION_CODE="$(sed -n "s/^package:.* versionCode='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          if [[ "$PACKAGE_NAME" != "$EXPECTED_APPLICATION_ID" ]]; then
+            echo "::error::APK applicationId '${PACKAGE_NAME}' does not match expected '${EXPECTED_APPLICATION_ID}'"
+            exit 1
+          fi
+          if [[ "$APK_VERSION_NAME" != "$VERSION" ]]; then
+            echo "::error::APK versionName '${APK_VERSION_NAME}' does not match expected '${VERSION}'"
+            exit 1
+          fi
+          if [[ "$APK_VERSION_CODE" != "$VERSION_CODE" ]]; then
+            echo "::error::APK versionCode '${APK_VERSION_CODE}' does not match expected '${VERSION_CODE}'"
+            exit 1
+          fi
+
+          if [[ "$EXPECTED_MIN_SDK" != "31" ]]; then
+            echo "::error::Release contract requires Android 12 / API 31 (EXPECTED_MIN_SDK=${EXPECTED_MIN_SDK})"
+            exit 1
+          fi
+          if ! grep -qx "minSdkVersion:'${EXPECTED_MIN_SDK}'" <<< "$BADGING"; then
+            echo "::error::APK minSdk does not match the contract (expected minSdkVersion ${EXPECTED_MIN_SDK})"
+            exit 1
+          fi
+
+          APK_ENTRIES="$(unzip -Z1 "$SIGNED_APK")"
+          if ! grep -qx 'lib/arm64-v8a/libappcore.so' <<< "$APK_ENTRIES"; then
+            echo "::error::APK is missing lib/arm64-v8a/libappcore.so"
+            exit 1
+          fi
+          UNEXPECTED_ABIS="$(grep '^lib/' <<< "$APK_ENTRIES" | grep -v '^lib/arm64-v8a/' || true)"
+          if [[ -n "$UNEXPECTED_ABIS" ]]; then
+            echo "::error::APK contains native libraries for unexpected ABIs:"
+            echo "$UNEXPECTED_ABIS" >&2
+            exit 1
+          fi
+          echo "APK validated: package=${PACKAGE_NAME}, versionName=${APK_VERSION_NAME}, versionCode=${APK_VERSION_CODE}, minSdk=${EXPECTED_MIN_SDK}, ABI=arm64-v8a"
+
+      - name: Prepare release assets and SHA256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-assets"
+          APK_NAME="2fa-app-v${VERSION}-arm64-v8a.apk"
+          CHECKSUM_NAME="${APK_NAME}.sha256"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          cp "$RUNNER_TEMP/${APK_NAME}" "$STAGE_DIR/${APK_NAME}"
+          APK_SHA256="$(sha256sum "$STAGE_DIR/${APK_NAME}" | awk '{print $1}')"
+          printf '%s  %s\n' "$APK_SHA256" "$APK_NAME" > "$STAGE_DIR/${CHECKSUM_NAME}"
+          (cd "$STAGE_DIR" && sha256sum -c "$CHECKSUM_NAME")
+          {
+            echo "STAGE_DIR=${STAGE_DIR}"
+            echo "APK_NAME=${APK_NAME}"
+            echo "CHECKSUM_NAME=${CHECKSUM_NAME}"
+            echo "APK_SHA256=${APK_SHA256}"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload signed assets artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: 2fa-app-signed-v${{ needs.build.outputs.version }}-arm64-v8a
+          path: |
+            ${{ runner.temp }}/release-assets/2fa-app-v${{ needs.build.outputs.version }}-arm64-v8a.apk
+            ${{ runner.temp }}/release-assets/2fa-app-v${{ needs.build.outputs.version }}-arm64-v8a.apk.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Write rehearsal summary
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Manual rehearsal"
+            echo ""
+            echo "- Signed assets artifact: \`2fa-app-signed-v${VERSION}-arm64-v8a\` (retained for 1 day)"
+            echo "- No GitHub Release was created."
+            echo "- On a public repository, workflow artifacts are downloadable by users with repository read access during retention."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary signing material
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/release.keystore"
+          rm -f "$RUNNER_TEMP"/2fa-app-v*-arm64-v8a.apk
+          rm -f "$RUNNER_TEMP"/2fa-app-v*-arm64-v8a.apk.idsig
+          rm -f "$RUNNER_TEMP/apksigner-verify.txt"
+          rm -f "$RUNNER_TEMP/release-notes.md"
+          rm -rf "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/unsigned"
+
+  release:
+    name: Create draft GitHub Release
+    needs: [build, sign]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+      CERT_SHA256: ${{ needs.sign.outputs.cert_sha256 }}
+    steps:
+      - name: Download signed release assets artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: 2fa-app-signed-v${{ needs.build.outputs.version }}-arm64-v8a
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Verify downloaded release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-assets"
+          APK_NAME="2fa-app-v${VERSION}-arm64-v8a.apk"
+          CHECKSUM_NAME="${APK_NAME}.sha256"
+          test -f "$STAGE_DIR/${APK_NAME}"
+          test -f "$STAGE_DIR/${CHECKSUM_NAME}"
+          (cd "$STAGE_DIR" && sha256sum -c "$CHECKSUM_NAME")
+
+      - name: Check for existing release or draft for tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RELEASES_FILE="$RUNNER_TEMP/releases.json"
+          # Listing releases includes drafts for tokens with contents write access.
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RELEASES_FILE"
+          EXISTING_RELEASE="$(jq -r --arg tag "$GITHUB_REF_NAME" '
+            flatten
+            | map(select(.tag_name == $tag))
+            | if length == 0 then empty
+              else "\(.[0].id) (draft=\(.[0].draft), prerelease=\(.[0].prerelease))"
+              end
+          ' "$RELEASES_FILE")"
+          if [[ -n "$EXISTING_RELEASE" ]]; then
+            echo "::error::A release or draft already exists for tag ${GITHUB_REF_NAME}: release ${EXISTING_RELEASE}. Delete it before re-running." >&2
+            exit 1
+          fi
+          echo "No existing release or draft found for ${GITHUB_REF_NAME}"
+
+      - name: Create draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-assets"
+          APK_NAME="2fa-app-v${VERSION}-arm64-v8a.apk"
+          CHECKSUM_NAME="${APK_NAME}.sha256"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## 2fa-app v${VERSION}
+
+          - Minimum Android: Android 12 (API ${EXPECTED_MIN_SDK})
+          - ABI: \`arm64-v8a\`
+          - Commit: \`${GITHUB_SHA}\`
+          - Signing certificate SHA-256: \`${CERT_SHA256}\`
+
+          Verify the download with:
+
+          \`\`\`sh
+          sha256sum -c 2fa-app-v${VERSION}-arm64-v8a.apk.sha256
+          \`\`\`
+
+          This release is signed and must be installed over versions signed with the same certificate.
+          EOF
+
+          ARGS=(
+            "${GITHUB_REF_NAME}"
+            "${STAGE_DIR}/${APK_NAME}"
+            "${STAGE_DIR}/${CHECKSUM_NAME}"
+            --repo "${GITHUB_REPOSITORY}"
+            --draft
+            --verify-tag
+            --title "v${VERSION}"
+            --generate-notes
+            --notes "$(cat "$NOTES_FILE")"
+          )
+          if [[ "$VERSION" == *-beta.* ]]; then
+            ARGS+=(--prerelease --latest=false)
+          fi
+          gh release create "${ARGS[@]}"
