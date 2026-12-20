@@ -1,8 +1,12 @@
 package app.ninesevennine.twofactorauthenticator.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +31,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.navigation.NavController
 import app.ninesevennine.twofactorauthenticator.BuildConfig
@@ -44,6 +50,10 @@ import app.ninesevennine.twofactorauthenticator.features.Theme
 import app.ninesevennine.twofactorauthenticator.features.ThemeOption
 import app.ninesevennine.twofactorauthenticator.features.management.ImportResult
 import app.ninesevennine.twofactorauthenticator.features.setScreenSecure
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateManager
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateNotificationConsentDecision
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateNotificationConsentPolicy
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateNotificationConsentStore
 import app.ninesevennine.twofactorauthenticator.rustInterface
 import app.ninesevennine.twofactorauthenticator.ui.elements.InfoPrompt
 import app.ninesevennine.twofactorauthenticator.ui.elements.SectionButton
@@ -82,6 +92,43 @@ fun Settings(navController: NavController) {
         UpdateManagerAboutController(context, scope)
     }
     val updateState by updateController.state.collectAsState()
+
+    val updatesSupported = BuildConfig.APPLICATION_ID == "io.github.bhodrolok.twofactorauthenticator"
+    val notificationConsentStore = remember(context) { UpdateNotificationConsentStore(context) }
+    var showNotificationConsentPrompt by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        updateController.installUpdate()
+    }
+
+    val onInstallUpdate: () -> Unit = {
+        val sdkInt = Build.VERSION.SDK_INT
+        val notificationPermissionDeclared = sdkInt >= UpdateNotificationConsentPolicy.POST_NOTIFICATIONS_API &&
+            isPostNotificationsPermissionDeclared(context)
+        val notificationPermissionGranted = sdkInt >= UpdateNotificationConsentPolicy.POST_NOTIFICATIONS_API &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+
+        when (
+            UpdateNotificationConsentPolicy.decide(
+                isStandardFlavor = updatesSupported,
+                sdkInt = sdkInt,
+                installPermissionGranted = UpdateManager.hasInstallPermission(context),
+                notificationPermissionDeclared = notificationPermissionDeclared,
+                notificationPermissionGranted = notificationPermissionGranted,
+                consentAlreadyOffered = notificationConsentStore.hasOffered(),
+            )
+        ) {
+            UpdateNotificationConsentDecision.ProceedWithInstall ->
+                updateController.installUpdate()
+            UpdateNotificationConsentDecision.ShowExplanation ->
+                showNotificationConsentPrompt = true
+        }
+    }
 
     var importChoiceNative by remember { mutableStateOf(false) }
     var importResult by remember { mutableIntStateOf(0) }
@@ -431,10 +478,10 @@ fun Settings(navController: NavController) {
                 AboutSection(
                     installedVersionName = BuildConfig.VERSION_NAME,
                     updateState = updateState,
-                    updatesSupported = BuildConfig.APPLICATION_ID == "io.github.bhodrolok.twofactorauthenticator",
+                    updatesSupported = updatesSupported,
                     onCheckForUpdates = updateController::checkForUpdates,
                     onDownloadUpdate = updateController::downloadUpdate,
-                    onInstallUpdate = updateController::installUpdate,
+                    onInstallUpdate = onInstallUpdate,
                     onOpenRepository = {
                         try {
                             val intent = Intent(Intent.ACTION_VIEW, OFFICIAL_REPOSITORY_URL.toUri())
@@ -459,6 +506,26 @@ fun Settings(navController: NavController) {
         }
     }
 
+    if (showNotificationConsentPrompt) {
+        AboutNotificationConsentPrompt(
+            onAllow = {
+                showNotificationConsentPrompt = false
+                notificationConsentStore.markOffered()
+                try {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (e: Exception) {
+                    Log.e(TAG, "notificationPermissionLauncher", e)
+                    updateController.installUpdate()
+                }
+            },
+            onDismiss = {
+                showNotificationConsentPrompt = false
+                notificationConsentStore.markOffered()
+                updateController.installUpdate()
+            },
+        )
+    }
+
     InfoPrompt(
         visible = showImportResultPrompt,
         title = when (importResult) {
@@ -475,3 +542,16 @@ fun Settings(navController: NavController) {
         onDismiss = { showImportResultPrompt = false }
     )
 }
+
+private fun isPostNotificationsPermissionDeclared(context: Context): Boolean = runCatching {
+    val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+    }
+    packageInfo.requestedPermissions?.contains(Manifest.permission.POST_NOTIFICATIONS) == true
+}.getOrDefault(false)
