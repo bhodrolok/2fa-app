@@ -22,16 +22,18 @@ android {
     ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
-        applicationId = "app.ninesevennine.twofactorauthenticator"
+        applicationId = "io.github.bhodrolok.twofactorauthenticator"
         minSdk = 31
         targetSdk = 37
 
-        // major
-        // minor (000)
-        // type (0 alpha, 1 beta, 2 release candidate, 3 release)
-        // patch (000)
-        versionCode = 10023003 // M mmm T ppp
-        versionName = "1.2sp3"
+        // versionName is semver: MAJOR.MINOR.PATCH with optional -beta.N.
+        // Git release tags are v<versionName>.
+        // versionCode must strictly increase for every release:
+        // MAJOR * 100_000_000 + MINOR * 1_000_000 + PATCH * 1_000 + preRelease
+        // where preRelease is 999 for stable releases and N for -beta.N.
+        // 1.2.3 -> 102003999.
+        versionCode = 102003999
+        versionName = "1.2.3"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
@@ -43,7 +45,7 @@ android {
     productFlavors {
         create("standard") {
             dimension = "store"
-            applicationId = "app.ninesevennine.twofactorauthenticator"
+            applicationId = "io.github.bhodrolok.twofactorauthenticator"
         }
         create("accrescent") {
             dimension = "store"
