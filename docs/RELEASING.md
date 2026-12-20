@@ -258,7 +258,7 @@ states this.
 
    ```sh
    git tag -a v1.2.3 -m "2fa-app v1.2.3"
-   git push origin v1.2.3
+   git push personal-origin v1.2.3
    ```
 
 4. The tag push starts the release workflow. Approve the `release` environment
