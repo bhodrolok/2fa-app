@@ -1,15 +1,17 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Rehearsal version (MAJOR.MINOR.PATCH[-beta.N]); defaults to versionName in android/app/build.gradle.kts"
+        description: "Optional rehearsal version assertion (MAJOR.MINOR.PATCH[-beta.N]); must match versionName in android/app/build.gradle.kts (and the selected tag, if any)"
         required: false
         type: string
+      create_draft:
+        description: "Create a draft GitHub Release from the selected existing validated v* tag (not allowed on non-tag refs)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -48,7 +50,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Validate tag and application version
+      - name: Validate ref, tag and application version
         id: meta
         shell: bash
         env:
@@ -56,19 +58,43 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CREATE_DRAFT: ${{ inputs.create_draft }}
         run: |
           set -euo pipefail
           GRADLE_FILE="android/app/build.gradle.kts"
 
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            if [[ "${REF_TYPE:-}" != "tag" || "${REF_NAME:-}" != v* ]]; then
-              echo "::error::Release workflow push runs must be triggered by a v* tag, got ${REF_TYPE:-unknown} ${REF_NAME:-unknown}"
+          if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error::Release workflow only supports manual workflow_dispatch runs, got '${EVENT_NAME}'"
+            exit 1
+          fi
+
+          CREATE_DRAFT="${INPUT_CREATE_DRAFT:-false}"
+          if [[ "$CREATE_DRAFT" != "true" && "$CREATE_DRAFT" != "false" ]]; then
+            echo "::error::create_draft must be a boolean ('true' or 'false')"
+            exit 1
+          fi
+
+          if [[ "${REF_TYPE:-}" == "tag" ]]; then
+            if [[ "${REF_NAME:-}" != v* ]]; then
+              echo "::error::Release tags must start with 'v', got tag '${REF_NAME:-unknown}'"
               exit 1
             fi
             ./scripts/validate_release_tag.sh "$REF_NAME"
+            if [[ -n "${INPUT_VERSION:-}" && "v${INPUT_VERSION#v}" != "$REF_NAME" ]]; then
+              echo "::error::version input '${INPUT_VERSION}' does not match selected tag '${REF_NAME}'"
+              exit 1
+            fi
             VERSION="${REF_NAME#v}"
-            IS_RELEASE="true"
-          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            IS_RELEASE="$CREATE_DRAFT"
+          elif [[ "${REF_TYPE:-}" == "branch" ]]; then
+            if [[ "$CREATE_DRAFT" == "true" ]]; then
+              echo "::error::create_draft=true requires an existing validated v* tag; selected ref is branch '${REF_NAME:-unknown}'"
+              exit 1
+            fi
+            if [[ "${REF_NAME:-}" != "main" ]]; then
+              echo "::error::Rehearsals must run from the main branch, got branch '${REF_NAME:-unknown}'"
+              exit 1
+            fi
             VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$GRADLE_FILE")"
             if [[ -z "$VERSION_NAME" ]]; then
               echo "::error::Could not read versionName from ${GRADLE_FILE}"
@@ -83,7 +109,7 @@ jobs:
             VERSION="$VERSION_NAME"
             IS_RELEASE="false"
           else
-            echo "::error::Unsupported event '${EVENT_NAME}'"
+            echo "::error::Unsupported ref type '${REF_TYPE:-unknown}' for manual release workflow"
             exit 1
           fi
 
@@ -93,7 +119,7 @@ jobs:
             exit 1
           fi
 
-          echo "Validated version v${VERSION} (versionCode ${VERSION_CODE}); release=${IS_RELEASE}"
+          echo "Validated version v${VERSION} (versionCode ${VERSION_CODE}); create_draft=${IS_RELEASE}"
           {
             echo "version=${VERSION}"
             echo "version_code=${VERSION_CODE}"
@@ -397,7 +423,7 @@ jobs:
           retention-days: 1
 
       - name: Write rehearsal summary
-        if: github.event_name == 'workflow_dispatch'
+        if: needs.build.outputs.is_release != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -405,7 +431,7 @@ jobs:
             echo "## Manual rehearsal"
             echo ""
             echo "- Signed assets artifact: \`2fa-app-signed-v${VERSION}-arm64-v8a\` (retained for 1 day)"
-            echo "- No GitHub Release was created."
+            echo "- No GitHub Release or draft was created."
             echo "- On a public repository, workflow artifacts are downloadable by users with repository read access during retention."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -424,7 +450,7 @@ jobs:
   release:
     name: Create draft GitHub Release
     needs: [build, sign]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: needs.build.outputs.is_release == 'true' && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

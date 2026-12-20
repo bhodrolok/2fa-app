@@ -61,7 +61,7 @@ If you have any security concerns, please reach out to me on [Telegram](https://
 
 ### Contribute
 
-Continuous integration runs on pull requests and pushes to `main`. See [`docs/ci.md`](docs/ci.md) for the checks and toolchain versions.
+Continuous integration is manual only. Run the CI workflow on the candidate branch before merging and on `main` before tagging or releasing; see [`docs/ci.md`](docs/ci.md) for the Actions UI steps, safe `gh` commands, checks, and toolchain versions.
 
 Contributions are welcome. Feel free to [raise an issue](https://github.com/bhodrolok/2fa-app/issues) to report a bug, suggest a feature, or discuss an improvement, or [open a pull request](https://github.com/bhodrolok/2fa-app/pulls) with code or documentation changes.
 

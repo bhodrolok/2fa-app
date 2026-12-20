@@ -1,25 +1,32 @@
 # Releasing 2fa-app
 
-`.github/workflows/release.yml` builds, signs and verifies the standard ARM64
-release APK, then creates a **draft** GitHub Release. Publication is always a
-manual step after the draft has been tested on an Android 12 device.
+`.github/workflows/release.yml` is manual only (`workflow_dispatch`; there are
+no tag push, branch push, or pull request triggers). It builds, signs and
+verifies the standard ARM64 release APK. By default it runs a rehearsal from
+`main`; when explicitly requested with `create_draft=true` on an existing
+validated `v*` tag, it creates a **draft** GitHub Release. The workflow never
+publishes a release. Publication is always a separate manual step after the
+draft has been tested on an Android 12 device.
 
 The workflow is split into three jobs on separate fresh hosted runners:
 
-1. **`build`** (`contents: read`, no signing secrets): validates the tag/version,
-   installs the toolchains, runs the repository build scripts, builds the
-   unsigned aligned `standard` APK and uploads it as a 1-day artifact.
+1. **`build`** (`contents: read`, no signing secrets): validates the selected
+   ref/tag and version, installs the toolchains, runs the repository build
+   scripts, builds the unsigned aligned `standard` APK and uploads it as a
+   1-day artifact.
 2. **`sign`** (`needs: build`, `environment: release`, `contents: read`): a fresh
    runner with no checkout and no repository build scripts, Gradle or Cargo. It
    downloads the unsigned artifact, checks signing configuration, decodes the
    keystore from the protected environment secrets, signs, verifies the APK,
    generates the SHA256 assets and uploads the signed assets artifact
-   (`retention-days: 1`). For `workflow_dispatch` this signed artifact is the
-   rehearsal artifact; no release is created.
-3. **`release`** (`needs: [build, sign]`, tag pushes only, `contents: write`, no
+   (`retention-days: 1`). For rehearsals this signed artifact is the rehearsal
+   artifact; when `create_draft` is true it is the input for the draft release.
+   It never creates or publishes a release.
+3. **`release`** (`needs: [build, sign]`, manual `workflow_dispatch` on a
+   validated `v*` tag with `create_draft=true` only, `contents: write`, no
    signing secrets): downloads the signed assets artifact, explicitly checks
    that no release or draft already exists for the tag, then creates the draft
-   GitHub Release.
+   GitHub Release. It never publishes the release.
 
 The build job uses the existing build scripts unchanged:
 
@@ -27,19 +34,39 @@ The build job uses the existing build scripts unchanged:
 - `./build_android.sh standard apk` builds and zipaligns the unsigned
   `standard` release APK.
 
-## Triggers
+## Triggers and inputs
 
-- **Pushing a `v*` tag** runs the full build, signing and release jobs, creates
-  the two release assets and creates a draft GitHub Release.
-- **`workflow_dispatch`** is a manual rehearsal. It runs the build and signing
-  jobs, verifies the signature and fingerprint, generates the `.sha256` file and
-  uploads the signed assets as temporary workflow artifact
-  `2fa-app-signed-v<versionName>-arm64-v8a`. It **does not run the release job,
-  create any release, or obtain `contents: write`**.
+Only `workflow_dispatch` can start the workflow. Pushing commits or tags,
+opening pull requests, and merging to `main` do not start it.
 
-The `workflow_dispatch` input `version` is optional. When supplied it must
-match `versionName` in `android/app/build.gradle.kts` (with or without a leading
-`v`); when omitted it defaults to the configured `versionName`.
+| Input | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `version` | string | empty | Optional version assertion (`MAJOR.MINOR.PATCH[-beta.N]`, with or without a leading `v`). It must match `versionName` in `android/app/build.gradle.kts`; on a tag it must also match the selected tag. When omitted, the configured `versionName` is used. |
+| `create_draft` | boolean | `false` | Explicitly creates a **draft** GitHub Release. It is accepted only when the selected ref is an existing validated `v*` tag; `true` on any branch or other non-tag ref is rejected. |
+
+The workflow always validates the selected ref before building:
+
+| Selected ref | `create_draft` | Result |
+| --- | --- | --- |
+| `main` branch | `false` (default) | Rehearsal: runs `build` and `sign`, uploads the signed artifact, skips `release`. |
+| `main` branch | `true` | Rejected: `create_draft=true` requires a `v*` tag. |
+| Any other branch | `false` | Rejected: rehearsals must run from `main`. |
+| Any other branch | `true` | Rejected: `create_draft=true` requires a `v*` tag, and rehearsals must run from `main`. |
+| Existing `v*` tag matching the Gradle version | `false` | Rehearsal on that tag: runs `build` and `sign`, skips `release`. |
+| Existing `v*` tag matching the Gradle version | `true` | Runs `build`, `sign`, then `release`, which creates a draft GitHub Release. |
+| Other tag or mismatched tag | any value | Rejected by tag and version validation (`scripts/validate_release_tag.sh`). |
+
+The workflow checks `github.ref_type` and `github.ref_name`, rejects non-tag
+refs when `create_draft=true`, and runs `scripts/validate_release_tag.sh` before
+any build or signing step. The workflow itself never creates a Git tag; create
+the tag first and then select that existing tag for a manual run. It also never
+publishes a release.
+
+GitHub Actions runs the workflow file at the selected ref. A tag must therefore
+point to a commit that already contains this manual-only workflow. An older tag
+or commit uses its own workflow definition, which may still have automatic
+triggers or may not have the `create_draft` input. Merge this workflow before
+creating tags intended for manual draft releases.
 
 ## Application identity
 
@@ -171,7 +198,8 @@ Create a GitHub environment named **`release`** in repository settings:
 1. Add **required reviewers** (at least the repository owner) so every release
    and rehearsal needs approval before secrets are released to the job.
 2. Restrict deployment branches and tags to `main` and the tag pattern `v*` so
-   manual rehearsals can run from `main` and tag releases can run from `v*` tags.
+   manual rehearsals can run from `main` and manual draft runs can run from `v*`
+   tags.
 3. Add these **environment secrets** (not repository secrets):
    - `ANDROID_KEYSTORE_BASE64` — base64-encoded keystore file
    - `ANDROID_KEYSTORE_PASSWORD`
@@ -203,7 +231,7 @@ keytool -list -v -keystore ~/keys/2fa-release.keystore -alias release \
 The workflow normalizes uppercase/lowercase and optional colons, then requires
 the signed APK's signer certificate (from `apksigner verify --print-certs`) to
 match `RELEASE_CERT_SHA256`. A mismatch fails the job. The workflow declares
-`environment: release` only on the signing job and has no pull-request trigger,
+`environment: release` only on the signing job and has no automatic triggers,
 so these secrets are never exposed to pull requests or to the build runner that
 executes repository scripts. Keep all four signing values only in the `release`
 environment.
@@ -221,16 +249,21 @@ In addition to the required reviewers on the `release` environment:
 
 ## Manual rehearsal
 
-1. Go to **Actions → Release → Run workflow**.
-2. Select `main` (the environment deployment policy also allows rehearsals from
-   `main`) and optionally enter the expected version.
-3. Approve the `release` environment deployment if prompted.
-4. Wait for the build and sign jobs to finish. The build job validates the
+The default rehearsal runs from `main` and never creates a release or draft.
+
+1. Go to **Actions -> Release -> Run workflow**.
+2. In **Use workflow from**, select the `main` branch.
+3. Leave **create_draft** unchecked (`false`). Optionally enter the expected
+   `version` to assert that it matches `versionName` in
+   `android/app/build.gradle.kts`.
+4. Choose **Run workflow**, then approve the `release` environment deployment if
+   prompted.
+5. Wait for the build and sign jobs to finish. The build job validates the
    version and builds the unsigned APK; the fresh signing runner downloads it,
    signs and verifies the APK, checks the fingerprint/API 31/ABI, generates the
    `.sha256` file, and uploads the signed assets as artifact
    `2fa-app-signed-v<versionName>-arm64-v8a`.
-5. Download and test the artifact on an Android 12 device, for example:
+6. Download and test the artifact on an Android 12 device, for example:
 
    ```sh
    unzip 2fa-app-signed-v<versionName>-arm64-v8a.zip
@@ -246,30 +279,71 @@ production-signed rehearsal APK) are downloadable by users with repository read
 access during that retention window; the rehearsal summary in the run also
 states this.
 
-## Creating a tag release
+### Safe commands
+
+These commands only queue a manual workflow or inspect its outputs; none of
+them publishes a release.
+
+```sh
+# Default rehearsal from main (create_draft defaults to false)
+gh workflow run release.yml --ref main
+
+# Rehearsal that asserts the expected version
+gh workflow run release.yml --ref main -f version=1.2.3
+
+# Validate an existing tag, then explicitly create a draft from that tag
+scripts/validate_release_tag.sh v1.2.3
+gh workflow run release.yml --ref v1.2.3 -f create_draft=true
+
+# Download and verify the signed artifact from a completed run (no publishing)
+gh run download <run-id> -n 2fa-app-signed-v1.2.3-arm64-v8a
+sha256sum -c 2fa-app-v1.2.3-arm64-v8a.apk.sha256
+```
+
+Always pass an explicit `--ref` to `gh workflow run`. Do not pass
+`create_draft=true` with `main` or any other branch: the workflow rejects it
+before building. Passing `create_draft=true` with a `v*` tag only creates a
+draft; publishing remains a separate manual action.
+
+## Creating a tag release draft
 
 1. Update `versionName` and `versionCode` together in
    `android/app/build.gradle.kts` using the documented versioning formula, and
-   run `scripts/validate_release_tag.sh v<versionName>` before merging. Merge
-   through a pull request after CI passes.
+   run `scripts/validate_release_tag.sh v<versionName>` before merging. Run the
+   CI workflow manually on the candidate branch before merging and on `main`
+   before tagging; CI has no automatic pull-request or push triggers.
 2. Optionally run a manual rehearsal from `main` and test the artifact.
 3. Create and push an annotated tag matching `versionName` from the reviewed
-   `main` commit:
+   `main` commit. Pushing the tag does not start any workflow:
 
    ```sh
    git tag -a v1.2.3 -m "2fa-app v1.2.3"
    git push personal-origin v1.2.3
    ```
 
-4. The tag push starts the release workflow. Approve the `release` environment
-   deployment if required; only the signing job runs in that environment.
-5. The workflow fails on any tag/version mismatch, missing configuration,
-   `apksigner` failure, certificate fingerprint mismatch, unexpected application
-   ID/version/SDK/ABI, or checksum error. The release job also explicitly lists
-   repository releases (including drafts) through the GitHub API and refuses to
-   continue if any release or draft already uses the tag. On success it creates
-   a **draft** release titled `v<versionName>` with the APK, `.sha256` file,
-   metadata block and auto-generated changelog.
+4. Run the release workflow manually on that existing tag with `create_draft`
+   explicitly enabled:
+   - **Actions -> Release -> Run workflow**
+   - In **Use workflow from**, select the existing tag `v<versionName>`.
+   - Check **create_draft** (`true`).
+   - Choose **Run workflow**.
+   - Or with the GitHub CLI:
+
+     ```sh
+     scripts/validate_release_tag.sh v1.2.3
+     gh workflow run release.yml --ref v1.2.3 -f create_draft=true
+     ```
+
+   Approve the `release` environment deployment if required; only the signing
+   job runs in that environment.
+5. The workflow fails on any non-tag ref with `create_draft=true`, tag/version
+   mismatch, missing configuration, `apksigner` failure, certificate fingerprint
+   mismatch, unexpected application ID/version/SDK/ABI, or checksum error. The
+   release job also explicitly lists repository releases (including drafts)
+   through the GitHub API and refuses to continue if any release or draft
+   already uses the tag. On success it creates a **draft** release titled
+   `v<versionName>` with the APK, `.sha256` file, metadata block and
+   auto-generated changelog.
 6. Review and test the draft before publishing:
    - confirm asset names and metadata in the draft body
    - download both assets and verify `sha256sum -c 2fa-app-v<versionName>-arm64-v8a.apk.sha256`
@@ -286,17 +360,17 @@ states this.
      the previous release signed with the same key) and exercise the app.
 7. Publish the draft manually in the GitHub Releases UI (or with
    `gh release edit v<versionName> --draft=false`) only after device testing
-   succeeds. The workflow never publishes a release automatically. For beta
-   versions the draft is marked as a prerelease; it still stays a draft until
-   published.
+   succeeds. The workflow never publishes a release. For beta versions the
+   draft is marked as a prerelease; it still stays a draft until published.
 
 ### Re-runs and failures
 
-- Re-running a failed tag workflow rebuilds and re-verifies the APK. The
-  release job checks the repository releases API before creating anything and
-  fails if a release or draft already exists for the tag (this does not rely on
-  `--verify-tag`). Delete any existing draft/release before re-running after a
-  partial release failure; the workflow never overwrites one.
+- Re-running a failed release workflow rebuilds and re-verifies the APK. For a
+  draft run (`create_draft=true` on the tag), the release job checks the
+  repository releases API before creating anything and fails if a release or
+  draft already exists for the tag (this does not rely on `--verify-tag`).
+  Delete any existing draft/release before re-running after a partial release
+  failure; the workflow never overwrites one.
 - The sign job runs on a fresh runner without checking out or executing
   repository scripts, Gradle or Cargo, so build-time repository code never shares
   a runner with the signing secrets. The release job never receives signing
@@ -311,16 +385,19 @@ states this.
 
 ## Linting and local checks
 
-Before pushing a tag, run the normal CI checks locally if needed:
+Before creating a tag or dispatching the release workflow, run the normal CI
+checks locally and/or trigger the manual CI workflow on `main`:
 
 ```sh
 cargo test --locked --manifest-path appcore/Cargo.toml
 ./build_appcore.sh
 ./build_android.sh standard apk
+gh workflow run ci.yml --ref main
 ```
 
 The release workflow repeats the build and signed verification on clean hosted
-runners. It does not run Rust unit tests; rely on CI on `main` before tagging.
+runners. It does not run Rust unit tests; rely on manually dispatched CI on
+`main` before tagging.
 
 ## GitHub Free limits and security notes
 
@@ -328,7 +405,8 @@ runners. It does not run Rust unit tests; rely on CI on `main` before tagging.
   paid services, or external build/signing services are used.
 - The build job has a 45-minute timeout and the signing/release jobs have
   shorter timeouts. Runs are not cancelled (`cancel-in-progress: false`) so a
-  release build is not interrupted; runs for the same ref are serialized.
+  manual release or rehearsal run is not interrupted; runs for the same ref are
+  serialized.
 - Dependency caches use the same keys and paths as CI (`~/.cargo/registry`,
   `~/.cargo/git`, `~/.gradle/caches`, `~/.gradle/wrapper`, `~/.gradle/jdks`) and
   do not cache build output.
@@ -350,9 +428,11 @@ runners. It does not run Rust unit tests; rely on CI on `main` before tagging.
   - `actions/download-artifact` v7.0.0
 - The workflow token is read-only by default (`permissions: contents: read`).
   The build and sign jobs explicitly request `contents: read`; only the `release`
-  job requests `contents: write`, and it runs only on `v*` tag pushes to create
-  the draft release. Manual rehearsals skip that job entirely. Checkout
-  disables persisted credentials and is used only by the build job.
+  job requests `contents: write`, and it runs only for manual `workflow_dispatch`
+  runs on a validated `v*` tag with `create_draft=true` to create the draft
+  release. Rehearsals and runs with the default `create_draft=false` skip that
+  job entirely. Checkout disables persisted credentials and is used only by the
+  build job.
 - Fresh-runner separation: the build runner executes repository code and
   toolchains but has no signing secrets or `environment: release`. The signing
   job runs on a fresh runner in the protected `release` environment, performs no

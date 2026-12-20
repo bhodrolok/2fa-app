@@ -1,19 +1,34 @@
 # Continuous Integration
 
 `.github/workflows/ci.yml` verifies Rust and Android changes on GitHub Actions.
+It is manual only: there are no pull request, branch push, or tag push triggers.
 
-## Triggers and concurrency
+## Triggering CI
 
-- Pull requests targeting `main`.
-- Pushes to `main`.
-- Manual `workflow_dispatch` runs.
+Start a run from the GitHub Actions UI:
 
-Superseded runs for the same pull request or ref are cancelled automatically. A
-small `changes` job skips the build job when a pull request only changes
-documentation (`*.md`, `docs/**`, or `LICENSE`). Pushes to `main`, manual
-`workflow_dispatch` runs, and changes that cannot be compared safely always run
-the build. This prevents a docs-only push to `main` from cancelling a code build
-and leaving `main` unverified.
+1. Open **Actions -> CI**.
+2. Choose **Run workflow**.
+3. Select the ref to verify in the **Use workflow from** list (use `main` for
+   the default branch).
+4. Confirm **Run workflow**.
+
+Or use the GitHub CLI with an explicit ref:
+
+```sh
+gh workflow run ci.yml --ref main
+```
+
+Opening or updating a pull request and pushing commits or tags does not start
+CI. Always pass an explicit `--ref` with `gh workflow run` so it is clear which
+commit is being verified.
+
+## Concurrency
+
+Superseded runs for the same ref are cancelled automatically
+(`cancel-in-progress: true`). There is no change-detection filter: every manual
+run executes the full build and test job against the selected ref, including
+documentation-only changes.
 
 ## Toolchain
 
@@ -52,16 +67,16 @@ catalog and Gradle files directly, so local and CI builds stay aligned.
    retained for 1 day.
 
 No signing keys or repository secrets are required. The workflow requests only
-`contents: read`, and pull requests from forks do not receive secrets. Release
-signing is outside CI scope and planned separately under issue #4.
+`contents: read`. Release signing is a separate manual workflow documented in
+[RELEASING.md](RELEASING.md).
 
 ## Caching and GitHub Free limits
 
 - Runs only on standard GitHub-hosted `ubuntu-24.04` runners. No larger runners,
   paid services, or external build services are used.
 - Under GitHub Free, standard GitHub-hosted runner usage is free for public
-  repositories. The build job has a 45-minute timeout and superseded runs are
-  cancelled.
+  repositories. The build job has a 45-minute timeout and superseded manual runs
+  for the same ref are cancelled.
 - GitHub Free includes 10 GB of Actions cache per repository and 500 MB of
   artifact storage. Cache entries unused for 7 days are evicted, and older
   entries are evicted when the cache limit is exceeded.
@@ -86,4 +101,5 @@ java -jar android/gradle/wrapper/gradle-wrapper.jar -q -p android \
 ```
 
 The Android build requires `ANDROID_HOME` with the SDK, build tools, and NDK
-versions listed above, plus Java 25 on `PATH`.
+versions listed above, plus Java 25 on `PATH`. Running these commands locally
+does not trigger GitHub Actions.
