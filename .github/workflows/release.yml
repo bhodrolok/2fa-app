@@ -291,8 +291,29 @@ jobs:
             exit 1
           fi
 
-          ACTUAL_CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$VERIFY_OUTPUT" | head -n1 | tr '[:upper:]' '[:lower:]' | tr -cd '0-9a-f')"
-          if [[ "${#ACTUAL_CERT_SHA256}" -ne 64 ]]; then
+          ACTUAL_CERT_SHA256=""
+          while IFS= read -r LINE; do
+            case "$LINE" in
+              "Signer #1 certificate SHA-256 digest: "*|"V3.0 Signer: certificate SHA-256 digest: "*)
+                DIGEST="${LINE#*certificate SHA-256 digest: }"
+                if [[ ! "$DIGEST" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+                  echo "::error::Malformed certificate SHA-256 fingerprint in apksigner output"
+                  exit 1
+                fi
+                DIGEST="$(printf '%s' "$DIGEST" | tr '[:upper:]' '[:lower:]')"
+                if [[ -n "$ACTUAL_CERT_SHA256" && "$DIGEST" != "$ACTUAL_CERT_SHA256" ]]; then
+                  echo "::error::Conflicting certificate SHA-256 fingerprints in apksigner output"
+                  exit 1
+                fi
+                ACTUAL_CERT_SHA256="$DIGEST"
+                ;;
+              *"certificate SHA-256 digest:"*)
+                echo "::error::Unsupported certificate SHA-256 fingerprint label in apksigner output"
+                exit 1
+                ;;
+            esac
+          done <<< "$VERIFY_OUTPUT"
+          if [[ -z "$ACTUAL_CERT_SHA256" ]]; then
             echo "::error::Could not parse a SHA-256 certificate fingerprint from apksigner output"
             exit 1
           fi
