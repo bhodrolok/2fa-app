@@ -258,6 +258,7 @@ object UpdateManager {
                 val result = ApkInstaller.install(
                     context = context.applicationContext,
                     apkFile = apkFile,
+                    targetVersionName = target.versionName,
                     onCommitted = { committed = true },
                     onSuccess = {
                         completePendingInstall(token, UpdateState.Idle)
