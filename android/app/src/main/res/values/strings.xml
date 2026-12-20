@@ -105,8 +105,12 @@
     <string name="screen_settings_about_downloading_progress">%1$d%%</string>
     <string name="screen_settings_about_ready_to_install_short">Update ready to install</string>
     <string name="screen_settings_about_ready_to_install">Version %1$s ready to install</string>
-    <string name="screen_settings_about_ready_to_install_body">The update was downloaded and verified. Install it to finish updating.</string>
+    <string name="screen_settings_about_ready_to_install_body">The update was downloaded and verified. Install it to finish updating. If the app doesn\'t reopen automatically, open it again.</string>
     <string name="screen_settings_about_install_update">Install update</string>
+    <string name="screen_settings_about_notifications_title">Allow update notifications?</string>
+    <string name="screen_settings_about_notifications_body">Get a notification you can tap to reopen 2fa after an update. This is optional.</string>
+    <string name="screen_settings_about_notifications_allow">Allow notifications</string>
+    <string name="screen_settings_about_notifications_continue">Install without alerts</string>
     <string name="screen_settings_about_error_short">Update error</string>
     <string name="screen_settings_about_error_title">Update error</string>
     <string name="screen_settings_about_retry">Try again</string>
