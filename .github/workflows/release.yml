@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional rehearsal version assertion (MAJOR.MINOR.PATCH[-beta.N]); must match versionName in android/app/build.gradle.kts (and the selected tag, if any)"
+        description: "Optional version assertion (MAJOR.MINOR.PATCH[-beta.N]); must match versionName in android/app/build.gradle.kts (and the selected tag, if any)"
         required: false
         type: string
       create_draft:
-        description: "Create a draft GitHub Release from the selected existing validated v* tag (not allowed on non-tag refs)"
+        description: "Create a draft GitHub Release from the selected existing validated v* tag after CI-equivalent checks and one protected signing approval (not allowed on non-tag refs)"
         required: false
         default: false
         type: boolean
@@ -166,13 +166,86 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      - name: Run Rust unit tests
+        shell: bash
+        run: cargo test --locked --manifest-path appcore/Cargo.toml
+
       - name: Build native appcore library
         shell: bash
         run: ./build_appcore.sh
 
+      - name: Run Android unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git --no-pager log -1 --format=%ct)" \
+          java -jar android/gradle/wrapper/gradle-wrapper.jar -q -p android \
+            :app:testStandardDebugUnitTest \
+            --no-build-cache --no-configuration-cache --no-daemon
+
       - name: Build unsigned aligned Android APK
         shell: bash
         run: ./build_android.sh standard apk
+
+      - name: Validate unsigned APK before signing
+        shell: bash
+        env:
+          APK_PATH: android/app/build/outputs/apk/standard/release/app-standard-release-unsigned-aligned.apk
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          MIN_SDK="$(sed -n 's/.*minSdk = \([0-9]*\).*/\1/p' android/app/build.gradle.kts)"
+          TARGET_SDK="$(sed -n 's/.*targetSdk = \([0-9]*\).*/\1/p' android/app/build.gradle.kts)"
+          test -f "$APK_PATH"
+          test -n "$MIN_SDK"
+          test -n "$TARGET_SDK"
+          if [[ "$MIN_SDK" != "$EXPECTED_MIN_SDK" ]]; then
+            echo "::error::Release contract requires Android 12 / API ${EXPECTED_MIN_SDK}, but Gradle minSdk is ${MIN_SDK}"
+            exit 1
+          fi
+
+          BADGING="$("$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/aapt2" dump badging "$APK_PATH")"
+          PACKAGE_NAME="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          APK_VERSION_NAME="$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          APK_VERSION_CODE="$(sed -n "s/^package:.* versionCode='\([^']*\)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          if [[ "$PACKAGE_NAME" != "$EXPECTED_APPLICATION_ID" ]]; then
+            echo "::error::APK applicationId '${PACKAGE_NAME}' does not match expected '${EXPECTED_APPLICATION_ID}'"
+            exit 1
+          fi
+          if [[ "$APK_VERSION_NAME" != "$VERSION" ]]; then
+            echo "::error::APK versionName '${APK_VERSION_NAME}' does not match expected '${VERSION}'"
+            exit 1
+          fi
+          if [[ "$APK_VERSION_CODE" != "$VERSION_CODE" ]]; then
+            echo "::error::APK versionCode '${APK_VERSION_CODE}' does not match expected '${VERSION_CODE}'"
+            exit 1
+          fi
+          grep -qx "minSdkVersion:'${MIN_SDK}'" <<< "$BADGING"
+          grep -qx "targetSdkVersion:'${TARGET_SDK}'" <<< "$BADGING"
+
+          APK_ENTRIES="$(unzip -Z1 "$APK_PATH")"
+          if ! grep -qx 'lib/arm64-v8a/libappcore.so' <<< "$APK_ENTRIES"; then
+            echo "::error::APK is missing lib/arm64-v8a/libappcore.so"
+            exit 1
+          fi
+          UNEXPECTED_ABIS="$(grep '^lib/' <<< "$APK_ENTRIES" | grep -v '^lib/arm64-v8a/' || true)"
+          if [[ -n "$UNEXPECTED_ABIS" ]]; then
+            echo "::error::APK contains native libraries for unexpected ABIs:"
+            echo "$UNEXPECTED_ABIS" >&2
+            exit 1
+          fi
+
+          unzip -p "$APK_PATH" lib/arm64-v8a/libappcore.so > "$RUNNER_TEMP/libappcore.so"
+          FILE_INFO="$(file "$RUNNER_TEMP/libappcore.so")"
+          if [[ "$FILE_INFO" != *"ARM aarch64"* ]]; then
+            echo "::error::libappcore.so is not an AArch64 shared object: ${FILE_INFO}"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/libappcore.so"
+
+          "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/zipalign" -c -P 16 4 "$APK_PATH"
+          echo "Unsigned APK validated before signing: package=${PACKAGE_NAME}, versionName=${APK_VERSION_NAME}, versionCode=${APK_VERSION_CODE}, minSdk=${MIN_SDK}, targetSdk=${TARGET_SDK}, ABI=arm64-v8a"
 
       - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -494,7 +567,7 @@ jobs:
               end
           ' "$RELEASES_FILE")"
           if [[ -n "$EXISTING_RELEASE" ]]; then
-            echo "::error::A release or draft already exists for tag ${GITHUB_REF_NAME}: release ${EXISTING_RELEASE}. Delete it before re-running." >&2
+            echo "::error::A release or draft already exists for tag ${GITHUB_REF_NAME}: release ${EXISTING_RELEASE}. Delete only an incomplete draft after review; never delete a published release for a retry." >&2
             exit 1
           fi
           echo "No existing release or draft found for ${GITHUB_REF_NAME}"

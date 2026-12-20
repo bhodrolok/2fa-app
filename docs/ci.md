@@ -68,7 +68,11 @@ catalog and Gradle files directly, so local and CI builds stay aligned.
 
 No signing keys or repository secrets are required. The workflow requests only
 `contents: read`. Release signing is a separate manual workflow documented in
-[RELEASING.md](RELEASING.md).
+[RELEASING.md](RELEASING.md): its build job runs the same checks on the selected
+tag before the isolated signing job, which still takes a single approval of the
+protected `release` environment. The manual CI workflow remains independent of
+release runs; a tagged release dispatch runs these checks itself, so a separate
+CI run or rehearsal is not required.
 
 ## Caching and GitHub Free limits
 

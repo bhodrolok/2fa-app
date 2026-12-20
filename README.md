@@ -36,7 +36,7 @@ Android cloud backup is disabled by the app's data extraction rules, so do not r
 
 ### Releases and versioning
 
-Fork releases use semantic versions (`MAJOR.MINOR.PATCH`, with optional `-beta.N`) as both the Gradle `versionName` and the Git tag prefix (`v<versionName>`). `versionCode` increases for every release. The current version is `1.2.3`, the semantic equivalent of upstream `1.2sp3`. See [docs/RELEASING.md](docs/RELEASING.md) for the versioning scheme, release validation, and build details.
+Fork releases use semantic versions (`MAJOR.MINOR.PATCH`, with optional `-beta.N`) as both the Gradle `versionName` and the Git tag prefix (`v<versionName>`). `versionCode` increases for every release. See the [latest release](https://github.com/bhodrolok/2fa-app/releases/latest) for the current release and [docs/RELEASING.md](docs/RELEASING.md) for the versioning scheme, release validation, and build details.
 
 ### Tech Stack
 
@@ -61,7 +61,7 @@ If you have any security concerns, please reach out to me on [Telegram](https://
 
 ### Contribute
 
-Continuous integration is manual only. Run the CI workflow on the candidate branch before merging and on `main` before tagging or releasing; see [`docs/ci.md`](docs/ci.md) for the Actions UI steps, safe `gh` commands, checks, and toolchain versions.
+Continuous integration is manual only and independent of releases. You can run the CI workflow on any candidate branch or `main` whenever you want a standalone check; see [`docs/ci.md`](docs/ci.md) for the Actions UI steps, safe `gh` commands, checks, and toolchain versions. A single tagged manual release dispatch runs the equivalent checks before one protected signing approval and a draft release, so no separate CI run or rehearsal is required; see [`docs/RELEASING.md`](docs/RELEASING.md) for the single-approval commands.
 
 Contributions are welcome. Feel free to [raise an issue](https://github.com/bhodrolok/2fa-app/issues) to report a bug, suggest a feature, or discuss an improvement, or [open a pull request](https://github.com/bhodrolok/2fa-app/pulls) with code or documentation changes.
 
