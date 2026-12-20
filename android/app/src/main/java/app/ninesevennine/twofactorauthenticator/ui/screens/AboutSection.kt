@@ -44,6 +44,7 @@ fun AboutSection(
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenRepository: () -> Unit,
+    updatesSupported: Boolean = true,
 ) {
     SectionGroup(
         modifier = Modifier.padding(16.dp),
@@ -51,78 +52,80 @@ fun AboutSection(
     ) {
         AboutVersionRow(installedVersionName)
 
-        val isChecking = updateState is AboutUpdateState.Checking
-        val isDownloading = updateState is AboutUpdateState.Downloading
-        val checkUpdatesSecondaryText = when (updateState) {
-            AboutUpdateState.Idle ->
-                stringResource(R.string.screen_settings_about_check_updates_idle)
-            AboutUpdateState.Checking ->
-                stringResource(R.string.screen_settings_about_checking)
-            AboutUpdateState.UpToDate ->
-                stringResource(R.string.screen_settings_about_up_to_date)
-            is AboutUpdateState.UpdateAvailable ->
-                stringResource(R.string.screen_settings_about_update_available_short)
-            is AboutUpdateState.Downloading ->
-                stringResource(R.string.screen_settings_about_downloading)
-            is AboutUpdateState.ReadyToInstall ->
-                stringResource(R.string.screen_settings_about_ready_to_install_short)
-            is AboutUpdateState.Error ->
-                stringResource(R.string.screen_settings_about_error_short)
-        }
-
-        if (isChecking || isDownloading) {
-            AboutUpdateStatusRow(
-                painter = painterResource(
-                    if (isDownloading) R.drawable.mi_download else R.drawable.mi_refresh
-                ),
-                primaryText = stringResource(R.string.screen_settings_about_check_updates),
-                secondaryText = checkUpdatesSecondaryText
-            )
-        } else {
-            SectionButton(
-                painter = painterResource(R.drawable.mi_refresh),
-                tint = Theme.colors.primary,
-                primaryText = stringResource(R.string.screen_settings_about_check_updates),
-                secondaryText = checkUpdatesSecondaryText
-            ) {
-                onCheckForUpdates()
+        if (updatesSupported) {
+            val isChecking = updateState is AboutUpdateState.Checking
+            val isDownloading = updateState is AboutUpdateState.Downloading
+            val checkUpdatesSecondaryText = when (updateState) {
+                AboutUpdateState.Idle ->
+                    stringResource(R.string.screen_settings_about_check_updates_idle)
+                AboutUpdateState.Checking ->
+                    stringResource(R.string.screen_settings_about_checking)
+                AboutUpdateState.UpToDate ->
+                    stringResource(R.string.screen_settings_about_up_to_date)
+                is AboutUpdateState.UpdateAvailable ->
+                    stringResource(R.string.screen_settings_about_update_available_short)
+                is AboutUpdateState.Downloading ->
+                    stringResource(R.string.screen_settings_about_downloading)
+                is AboutUpdateState.ReadyToInstall ->
+                    stringResource(R.string.screen_settings_about_ready_to_install_short)
+                is AboutUpdateState.Error ->
+                    stringResource(R.string.screen_settings_about_error_short)
             }
-        }
 
-        when (updateState) {
-            is AboutUpdateState.UpdateAvailable -> AboutUpdatePanel(
-                title = stringResource(
-                    R.string.screen_settings_about_update_available,
-                    updateState.versionName
-                ),
-                body = updateState.changelogSnippet,
-                actionText = stringResource(R.string.screen_settings_about_download_update),
-                onAction = onDownloadUpdate
-            )
+            if (isChecking || isDownloading) {
+                AboutUpdateStatusRow(
+                    painter = painterResource(
+                        if (isDownloading) R.drawable.mi_download else R.drawable.mi_refresh
+                    ),
+                    primaryText = stringResource(R.string.screen_settings_about_check_updates),
+                    secondaryText = checkUpdatesSecondaryText
+                )
+            } else {
+                SectionButton(
+                    painter = painterResource(R.drawable.mi_refresh),
+                    tint = Theme.colors.primary,
+                    primaryText = stringResource(R.string.screen_settings_about_check_updates),
+                    secondaryText = checkUpdatesSecondaryText
+                ) {
+                    onCheckForUpdates()
+                }
+            }
 
-            is AboutUpdateState.Downloading -> AboutDownloadProgressPanel(updateState.progress)
+            when (updateState) {
+                is AboutUpdateState.UpdateAvailable -> AboutUpdatePanel(
+                    title = stringResource(
+                        R.string.screen_settings_about_update_available,
+                        updateState.versionName
+                    ),
+                    body = updateState.changelogSnippet,
+                    actionText = stringResource(R.string.screen_settings_about_download_update),
+                    onAction = onDownloadUpdate
+                )
 
-            is AboutUpdateState.ReadyToInstall -> AboutUpdatePanel(
-                title = stringResource(
-                    R.string.screen_settings_about_ready_to_install,
-                    updateState.versionName
-                ),
-                body = stringResource(R.string.screen_settings_about_ready_to_install_body),
-                actionText = stringResource(R.string.screen_settings_about_install_update),
-                onAction = onInstallUpdate
-            )
+                is AboutUpdateState.Downloading -> AboutDownloadProgressPanel(updateState.progress)
 
-            is AboutUpdateState.Error -> AboutUpdatePanel(
-                title = stringResource(R.string.screen_settings_about_error_title),
-                body = updateState.message,
-                actionText = stringResource(R.string.screen_settings_about_retry),
-                onAction = onCheckForUpdates,
-                isError = true
-            )
+                is AboutUpdateState.ReadyToInstall -> AboutUpdatePanel(
+                    title = stringResource(
+                        R.string.screen_settings_about_ready_to_install,
+                        updateState.versionName
+                    ),
+                    body = stringResource(R.string.screen_settings_about_ready_to_install_body),
+                    actionText = stringResource(R.string.screen_settings_about_install_update),
+                    onAction = onInstallUpdate
+                )
 
-            AboutUpdateState.Idle,
-            AboutUpdateState.Checking,
-            AboutUpdateState.UpToDate -> Unit
+                is AboutUpdateState.Error -> AboutUpdatePanel(
+                    title = stringResource(R.string.screen_settings_about_error_title),
+                    body = updateState.message,
+                    actionText = stringResource(R.string.screen_settings_about_retry),
+                    onAction = onCheckForUpdates,
+                    isError = true
+                )
+
+                AboutUpdateState.Idle,
+                AboutUpdateState.Checking,
+                AboutUpdateState.UpToDate -> Unit
+            }
         }
 
         SectionButton(

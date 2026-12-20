@@ -1,8 +1,14 @@
 package app.ninesevennine.twofactorauthenticator.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.util.Log
+import android.widget.Toast
+import app.ninesevennine.twofactorauthenticator.R
+import app.ninesevennine.twofactorauthenticator.features.updates.InstallLaunchResult
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateManager
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateState
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,9 +16,6 @@ import kotlinx.coroutines.launch
 
 /**
  * UI state for the Settings > About update flow.
- *
- * This mirrors the `features.updates.UpdateState` contract from issue #5 so the
- * About section can stay independent of the OTA module until it is merged.
  */
 sealed interface AboutUpdateState {
     data object Idle : AboutUpdateState
@@ -53,59 +56,80 @@ interface AboutUpdateController {
 }
 
 /**
- * Placeholder controller until `features.updates` from issue #5 is available.
+ * Adapter between the About UI and the OTA [UpdateManager].
  *
- * INTEGRATION POINT (when the OTA module lands):
- * Replace the `PlaceholderAboutUpdateController` construction in `Settings.kt`
- * with an adapter around `features.updates.UpdateManager`. The adapter should:
- *
- * - map `UpdateManager`'s `StateFlow<UpdateState>` to [AboutUpdateState]:
- *   - `UpdateState.Idle` -> [AboutUpdateState.Idle]
- *   - `UpdateState.Checking` -> [AboutUpdateState.Checking]
- *   - `UpdateState.UpToDate` -> [AboutUpdateState.UpToDate]
- *   - `UpdateState.Available(versionName, changelogSnippet, _, _)` ->
- *     [AboutUpdateState.UpdateAvailable]
- *   - `UpdateState.Downloading(progress)` -> [AboutUpdateState.Downloading]
- *   - `UpdateState.ReadyToInstall(_, versionName)` ->
- *     [AboutUpdateState.ReadyToInstall]
- *   - `UpdateState.Error(message)` -> [AboutUpdateState.Error]
- * - forward [checkForUpdates] to `UpdateManager.checkForUpdates()`
- * - forward [downloadUpdate] to the manager's download/verify entry point
- * - forward [installUpdate] to the manager's install entry point
- *
- * The adapter must start in [AboutUpdateState.Idle] and must not trigger a
- * check when constructed, because opening Settings must not use the network.
+ * Construction only observes the manager's state; it never starts a network
+ * check. All network and installer work starts from an explicit user action.
  */
-class PlaceholderAboutUpdateController(
+class UpdateManagerAboutController(
+    private val context: Context,
     private val scope: CoroutineScope,
-    private val unavailableMessage: String,
 ) : AboutUpdateController {
-    private val _state = MutableStateFlow<AboutUpdateState>(AboutUpdateState.Idle)
+    private val _state = MutableStateFlow<AboutUpdateState>(mapState(UpdateManager.state.value))
     override val state: StateFlow<AboutUpdateState> = _state.asStateFlow()
 
-    private var checkJob: Job? = null
+    init {
+        scope.launch {
+            UpdateManager.state.collect { _state.value = mapState(it) }
+        }
+    }
 
     override fun checkForUpdates() {
-        if (checkJob?.isActive == true) return
-
-        _state.value = AboutUpdateState.Checking
-        checkJob = scope.launch {
-            // The OTA module is not wired into this build yet; surface an error
-            // instead of pretending a network check succeeded.
-            delay(PLACEHOLDER_CHECK_DELAY_MS)
-            _state.value = AboutUpdateState.Error(unavailableMessage)
+        scope.launch {
+            UpdateManager.checkForUpdates(context)
         }
     }
 
     override fun downloadUpdate() {
-        _state.value = AboutUpdateState.Error(unavailableMessage)
+        scope.launch {
+            UpdateManager.downloadAndVerify(context)
+        }
     }
 
     override fun installUpdate() {
-        _state.value = AboutUpdateState.Error(unavailableMessage)
+        scope.launch {
+            when (val result = UpdateManager.installReadyUpdate(context)) {
+                InstallLaunchResult.Started -> Unit
+                InstallLaunchResult.NeedsInstallPermission -> {
+                    try {
+                        context.startActivity(UpdateManager.installPermissionSettingsIntent(context))
+                        Toast.makeText(
+                            context,
+                            R.string.screen_settings_about_install_permission_required,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } catch (e: ActivityNotFoundException) {
+                        Log.e(TAG, "installPermissionSettingsIntent", e)
+                        Toast.makeText(
+                            context,
+                            R.string.screen_settings_about_install_permission_unavailable,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                is InstallLaunchResult.Failed -> Unit // UpdateManager publishes the Error state.
+            }
+        }
+    }
+
+    private fun mapState(state: UpdateState): AboutUpdateState = when (state) {
+        UpdateState.Idle -> AboutUpdateState.Idle
+        UpdateState.Checking -> AboutUpdateState.Checking
+        UpdateState.UpToDate -> AboutUpdateState.UpToDate
+        is UpdateState.Available -> AboutUpdateState.UpdateAvailable(
+            versionName = state.versionName,
+            changelogSnippet = state.changelogSnippet,
+        )
+        is UpdateState.Downloading -> AboutUpdateState.Downloading(
+            progress = (state.progress.coerceIn(0, 100) / 100f),
+        )
+        is UpdateState.ReadyToInstall -> AboutUpdateState.ReadyToInstall(
+            versionName = state.versionName,
+        )
+        is UpdateState.Error -> AboutUpdateState.Error(state.message)
     }
 
     private companion object {
-        const val PLACEHOLDER_CHECK_DELAY_MS = 300L
+        const val TAG = "AboutUpdateController"
     }
 }

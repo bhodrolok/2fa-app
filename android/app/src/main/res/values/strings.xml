@@ -110,7 +110,8 @@
     <string name="screen_settings_about_error_short">Update error</string>
     <string name="screen_settings_about_error_title">Update error</string>
     <string name="screen_settings_about_retry">Try again</string>
-    <string name="screen_settings_about_update_check_unavailable">Update checks are not available in this build yet.</string>
+    <string name="screen_settings_about_install_permission_required">Allow installing updates, then tap Install update again.</string>
+    <string name="screen_settings_about_install_permission_unavailable">Couldn\'t open the install permission settings</string>
     <string name="screen_settings_about_repository">Official repository</string>
     <string name="screen_settings_about_repository_secondary">https://github.com/bhodrolok/2fa-app</string>
     <string name="screen_settings_about_repository_open_failed">Couldn\'t open the repository link</string>

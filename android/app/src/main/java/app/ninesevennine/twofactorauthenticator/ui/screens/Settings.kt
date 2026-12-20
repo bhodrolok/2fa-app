@@ -78,13 +78,8 @@ fun Settings(navController: NavController) {
     val hasPassphraseUnlock by remember { mutableStateOf(rustInterface.client_has_salt_and_key()) }
     val hasBiometricUnlock by remember { mutableStateOf(KeyStoreAES.isBiometricAvailable() && KeyStoreAES.hasBiometricKey()) }
 
-    // ABOUT UPDATE INTEGRATION POINT (issue #5, features.updates):
-    // Replace PlaceholderAboutUpdateController with an adapter around
-    // UpdateManager that maps UpdateState to AboutUpdateState (see
-    // AboutUpdateController.kt). Do not trigger a check when constructing it.
-    val updateUnavailableMessage = stringResource(R.string.screen_settings_about_update_check_unavailable)
-    val updateController = remember(scope, updateUnavailableMessage) {
-        PlaceholderAboutUpdateController(scope, updateUnavailableMessage)
+    val updateController = remember(scope, context) {
+        UpdateManagerAboutController(context, scope)
     }
     val updateState by updateController.state.collectAsState()
 
@@ -436,6 +431,7 @@ fun Settings(navController: NavController) {
                 AboutSection(
                     installedVersionName = BuildConfig.VERSION_NAME,
                     updateState = updateState,
+                    updatesSupported = BuildConfig.APPLICATION_ID == "io.github.bhodrolok.twofactorauthenticator",
                     onCheckForUpdates = updateController::checkForUpdates,
                     onDownloadUpdate = updateController::downloadUpdate,
                     onInstallUpdate = updateController::installUpdate,
