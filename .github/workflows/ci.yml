@@ -142,6 +142,15 @@ jobs:
         shell: bash
         run: ./build_appcore.sh
 
+      - name: Run Android unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git --no-pager log -1 --format=%ct)" \
+          java -jar android/gradle/wrapper/gradle-wrapper.jar -q -p android \
+            :app:testStandardDebugUnitTest \
+            --no-build-cache --no-configuration-cache --no-daemon
+
       - name: Build unsigned Android APK
         shell: bash
         run: ./build_android.sh standard apk

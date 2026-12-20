@@ -36,13 +36,19 @@ catalog and Gradle files directly, so local and CI builds stay aligned.
 1. Runs `cargo test --locked --manifest-path appcore/Cargo.toml`.
 2. Runs `./build_appcore.sh` to build the release `libappcore.so` for
    `aarch64-linux-android`.
-3. Runs `./build_android.sh standard apk` to build and zipalign the unsigned
+3. Runs the Android `standard` debug unit tests
+   (`:app:testStandardDebugUnitTest`) with the Gradle wrapper and the same
+   `java -jar` flags used by `build_android.sh`:
+   `java -jar android/gradle/wrapper/gradle-wrapper.jar -q -p android :app:testStandardDebugUnitTest --no-build-cache --no-configuration-cache --no-daemon`.
+   The OTA tests use the existing JUnit 4 and `kotlinx-serialization-json`
+   dependencies; no extra test dependencies are required.
+4. Runs `./build_android.sh standard apk` to build and zipalign the unsigned
    `standard` release APK.
-4. Validates the aligned APK: `minSdk` and `targetSdk` match
+5. Validates the aligned APK: `minSdk` and `targetSdk` match
    `android/app/build.gradle.kts` (currently 31 and 37), only the `arm64-v8a`
    ABI is packaged, `lib/arm64-v8a/libappcore.so` is an AArch64 shared object,
    and the archive is zipaligned.
-5. Uploads the aligned APK and `libappcore.so` as a temporary workflow artifact
+6. Uploads the aligned APK and `libappcore.so` as a temporary workflow artifact
    retained for 1 day.
 
 No signing keys or repository secrets are required. The workflow requests only
@@ -74,6 +80,8 @@ signing is outside CI scope and planned separately under issue #4.
 ```sh
 cargo test --locked --manifest-path appcore/Cargo.toml
 ./build_appcore.sh
+java -jar android/gradle/wrapper/gradle-wrapper.jar -q -p android \
+  :app:testStandardDebugUnitTest --no-build-cache --no-configuration-cache --no-daemon
 ./build_android.sh standard apk
 ```
 
