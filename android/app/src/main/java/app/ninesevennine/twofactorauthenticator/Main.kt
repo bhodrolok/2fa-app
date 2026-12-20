@@ -36,6 +36,7 @@ import app.ninesevennine.twofactorauthenticator.features.UseIncognitoKeyboard
 import app.ninesevennine.twofactorauthenticator.features.management.ImportResult
 import app.ninesevennine.twofactorauthenticator.features.otpauth.importQRCodeIntoHostages
 import app.ninesevennine.twofactorauthenticator.features.setScreenSecure
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateManager
 import app.ninesevennine.twofactorauthenticator.features.updates.UpdateNotification
 import app.ninesevennine.twofactorauthenticator.ui.screens.AddCode
 import app.ninesevennine.twofactorauthenticator.ui.screens.AddCodeRoute
@@ -189,6 +190,7 @@ class Main : FragmentActivity() {
         super.onResume()
 
         UpdateNotification.onMainResumed(this)
+        UpdateManager.reconcilePendingInstall(this)
 
         setScreenSecure(this, Config.isUsingScreenSecurity)
 

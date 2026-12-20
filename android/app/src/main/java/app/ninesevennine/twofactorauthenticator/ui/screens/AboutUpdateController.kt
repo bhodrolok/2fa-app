@@ -87,28 +87,36 @@ class UpdateManagerAboutController(
     }
 
     override fun installUpdate() {
-        scope.launch {
-            when (val result = UpdateManager.installReadyUpdate(context)) {
-                InstallLaunchResult.Started -> Unit
-                InstallLaunchResult.NeedsInstallPermission -> {
-                    try {
-                        context.startActivity(UpdateManager.installPermissionSettingsIntent(context))
-                        Toast.makeText(
-                            context,
-                            R.string.screen_settings_about_install_permission_required,
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    } catch (e: ActivityNotFoundException) {
-                        Log.e(TAG, "installPermissionSettingsIntent", e)
-                        Toast.makeText(
-                            context,
-                            R.string.screen_settings_about_install_permission_unavailable,
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
+        when (val result = UpdateManager.requestInstall(context)) {
+            InstallLaunchResult.Started -> {
+                try {
+                    context.startActivity(UpdateManager.installActivityIntent(context))
+                } catch (e: Exception) {
+                    Log.e(TAG, "startInstallActivity", e)
+                    UpdateManager.abortInstallLaunch(
+                        context,
+                        "Update install failed: Unable to open update installer",
+                    )
                 }
-                is InstallLaunchResult.Failed -> Unit // UpdateManager publishes the Error state.
             }
+            InstallLaunchResult.NeedsInstallPermission -> {
+                try {
+                    context.startActivity(UpdateManager.installPermissionSettingsIntent(context))
+                    Toast.makeText(
+                        context,
+                        R.string.screen_settings_about_install_permission_required,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (e: ActivityNotFoundException) {
+                    Log.e(TAG, "installPermissionSettingsIntent", e)
+                    Toast.makeText(
+                        context,
+                        R.string.screen_settings_about_install_permission_unavailable,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            is InstallLaunchResult.Failed -> Unit // UpdateManager publishes the Error state.
         }
     }
 

@@ -5,9 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import app.ninesevennine.twofactorauthenticator.BuildConfig
-import app.ninesevennine.twofactorauthenticator.Main
 
 class UpdateRelaunchReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -23,6 +21,7 @@ class UpdateRelaunchReceiver : BroadcastReceiver() {
             initiatingPackageName = readInitiatingPackageName(appContext),
             lastUpdateTimeMillis = readLastUpdateTimeMillis(appContext),
             nowMillis = System.currentTimeMillis(),
+            resolvedInstallerPackageName = ApkInstaller.trustedInstallerPackage(appContext),
         )
         UpdateRelaunchStore.clear(appContext)
         if (decision == UpdateRelaunchDecision.DoNotLaunch) return
@@ -52,19 +51,6 @@ class UpdateRelaunchReceiver : BroadcastReceiver() {
     }.getOrNull()
 
     private fun launchMain(context: Context) {
-        val launchIntent = Intent(context, Main::class.java).apply {
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        try {
-            context.startActivity(launchIntent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to relaunch after in-app update", e)
-        }
-    }
-
-    private companion object {
-        const val TAG = "UpdateRelaunchReceiver"
+        UpdateMainLauncher.launch(context)
     }
 }

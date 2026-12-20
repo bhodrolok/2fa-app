@@ -14,17 +14,15 @@ internal object UpdateRelaunchStore {
     private const val KEY_VERSION_NAME = "version_name"
     private const val KEY_INITIATED_AT_MS = "initiated_at_ms"
 
-    fun write(context: Context, versionName: String) {
-        runCatching {
-            // Synchronous commit: package replacement can kill this process immediately after.
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_PACKAGE_NAME, context.packageName)
-                .putString(KEY_VERSION_NAME, versionName)
-                .putLong(KEY_INITIATED_AT_MS, System.currentTimeMillis())
-                .commit()
-        }
-    }
+    fun write(context: Context, versionName: String): Boolean = runCatching {
+        // Synchronous commit: package replacement can kill this process immediately after.
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PACKAGE_NAME, context.packageName)
+            .putString(KEY_VERSION_NAME, versionName)
+            .putLong(KEY_INITIATED_AT_MS, System.currentTimeMillis())
+            .commit()
+    }.getOrDefault(false)
 
     fun read(context: Context): UpdateRelaunchMarker? {
         return runCatching {

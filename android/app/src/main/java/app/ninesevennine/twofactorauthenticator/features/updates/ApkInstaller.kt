@@ -1,22 +1,15 @@
 package app.ninesevennine.twofactorauthenticator.features.updates
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
-import java.io.FileInputStream
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 sealed interface InstallLaunchResult {
     data object Started : InstallLaunchResult
@@ -24,19 +17,13 @@ sealed interface InstallLaunchResult {
     data class Failed(val message: String) : InstallLaunchResult
 }
 
-/**
- * Starts an in-place update through the Android PackageInstaller session API.
- *
- * The APK is streamed into a system-managed installer session under the OTA
- * operation lock, so the verified bytes cannot race with a download. The
- * system package installer owns the final user confirmation dialog. Updating
- * the same application ID with the same signing certificate preserves the
- * app's existing authenticator data.
- */
+sealed interface InstallerIntentResult {
+    data class Ready(val intent: Intent, val uri: Uri) : InstallerIntentResult
+    data class Failed(val message: String) : InstallerIntentResult
+}
+
 object ApkInstaller {
-    private const val SESSION_APK_NAME = "base.apk"
-    private const val COPY_BUFFER_SIZE = 64 * 1024
-    private val requestCodeCounter = AtomicInteger(1000)
+    private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
 
     fun hasInstallPermission(context: Context): Boolean =
         context.packageManager.canRequestPackageInstalls()
@@ -47,175 +34,80 @@ object ApkInstaller {
             Uri.parse("package:${context.packageName}"),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+    fun fileProviderAuthority(context: Context): String =
+        "${context.packageName}.updates.fileprovider"
+
     /**
-     * Create, populate and commit a PackageInstaller session. Must be called
-     * from an IO dispatcher inside the caller's OTA operation lock.
+     * Builds an explicit intent for the system package installer with a
+     * read-only grant for the single private update APK.
      */
-    suspend fun install(
-        context: Context,
-        apkFile: File,
-        targetVersionName: String,
-        onCommitted: () -> Unit = {},
-        onSuccess: () -> Unit = {},
-        onFailure: (String) -> Unit = {},
-    ): InstallLaunchResult {
-        UpdateRelaunchStore.clear(context)
-        if (!apkFile.isFile) {
-            return InstallLaunchResult.Failed("Update APK file is missing")
-        }
-        val fileLength = apkFile.length()
-        if (fileLength <= 0L) {
-            return InstallLaunchResult.Failed("Update APK file is empty")
-        }
-        if (!hasInstallPermission(context)) {
-            return InstallLaunchResult.NeedsInstallPermission
-        }
-
-        val packageInstaller = context.packageManager.packageInstaller
-        var sessionId = -1
-        var session: PackageInstaller.Session? = null
-        var committed = false
-        var receiverRef: BroadcastReceiver? = null
-        var receiverRegistered = false
-
-        try {
-            val params = PackageInstaller.SessionParams(
-                PackageInstaller.SessionParams.MODE_FULL_INSTALL,
-            ).apply {
-                setSize(fileLength)
-            }
-            sessionId = packageInstaller.createSession(params)
-            val activeSession = packageInstaller.openSession(sessionId)
-            session = activeSession
-
-            activeSession.openWrite(SESSION_APK_NAME, 0L, fileLength).use { output ->
-                FileInputStream(apkFile).use { input ->
-                    val buffer = ByteArray(COPY_BUFFER_SIZE)
-                    var remaining = fileLength
-                    while (remaining > 0L) {
-                        currentCoroutineContext().ensureActive()
-                        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-                        val read = input.read(buffer, 0, toRead)
-                        if (read < 0) {
-                            throw IOException("Update APK ended before expected length")
-                        }
-                        currentCoroutineContext().ensureActive()
-                        output.write(buffer, 0, read)
-                        remaining -= read
-                    }
-                    if (input.read() != -1) {
-                        throw IOException("Update APK changed size during install handoff")
-                    }
-                }
-                activeSession.fsync(output)
-            }
-
-            val action = "${context.packageName}.updates.INSTALL_STATUS." +
-                requestCodeCounter.incrementAndGet()
-            val installReceiver = object : BroadcastReceiver() {
-                override fun onReceive(receiverContext: Context?, intent: Intent?) {
-                    if (intent == null) return
-                    val status = intent.getIntExtra(
-                        PackageInstaller.EXTRA_STATUS,
-                        PackageInstaller.STATUS_FAILURE,
-                    )
-                    val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    when (status) {
-                        PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                            val confirmation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                intent.getParcelableExtra(
-                                    Intent.EXTRA_INTENT,
-                                    Intent::class.java,
-                                )
-                            } else {
-                                @Suppress("DEPRECATION")
-                                intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
-                            }
-                            if (confirmation == null) {
-                                UpdateRelaunchStore.clear(context)
-                                unregisterReceiver(context, receiverRef)
-                                onFailure("Package installer did not provide a confirmation dialog")
-                            } else {
-                                try {
-                                    context.startActivity(
-                                        confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                } catch (e: Exception) {
-                                    UpdateRelaunchStore.clear(context)
-                                    unregisterReceiver(context, receiverRef)
-                                    onFailure("Unable to show package installer confirmation")
-                                }
-                            }
-                        }
-                        PackageInstaller.STATUS_SUCCESS -> {
-                            unregisterReceiver(context, receiverRef)
-                            onSuccess()
-                        }
-                        else -> {
-                            UpdateRelaunchStore.clear(context)
-                            unregisterReceiver(context, receiverRef)
-                            onFailure(
-                                message?.takeIf { it.isNotBlank() }
-                                    ?: "Package installer failed (status $status)"
-                            )
-                        }
-                    }
-                }
-            }
-            receiverRef = installReceiver
-            ContextCompat.registerReceiver(
+    fun buildInstallerIntent(context: Context, apkFile: File): InstallerIntentResult {
+        val uri = try {
+            FileProvider.getUriForFile(
                 context,
-                installReceiver,
-                IntentFilter(action),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
+                fileProviderAuthority(context),
+                apkFile,
             )
-            receiverRegistered = true
-
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                requestCodeCounter.incrementAndGet(),
-                Intent(action).setPackage(context.packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
-
-            UpdateRelaunchStore.write(context, targetVersionName)
-            activeSession.commit(pendingIntent.intentSender)
-            committed = true
-            onCommitted()
-            return InstallLaunchResult.Started
-        } catch (e: CancellationException) {
-            if (!committed) {
-                UpdateRelaunchStore.clear(context)
-                if (sessionId >= 0) {
-                    runCatching { packageInstaller.abandonSession(sessionId) }
-                }
-                if (receiverRegistered) {
-                    unregisterReceiver(context, receiverRef)
-                }
-            }
-            throw e
         } catch (e: Exception) {
-            if (!committed) {
-                UpdateRelaunchStore.clear(context)
-                if (sessionId >= 0) {
-                    runCatching { packageInstaller.abandonSession(sessionId) }
-                }
-                if (receiverRegistered) {
-                    unregisterReceiver(context, receiverRef)
-                }
-                return InstallLaunchResult.Failed("Unable to start Android package installer")
-            }
-            return InstallLaunchResult.Started
-        } finally {
-            val activeSession = session
-            if (activeSession != null) {
-                runCatching { activeSession.close() }
-            }
+            return InstallerIntentResult.Failed("Unable to expose update package for installation")
+        }
+
+        // No FLAG_ACTIVITY_NEW_TASK: the installer result must return to this activity.
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            setDataAndType(uri, APK_MIME_TYPE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
+        }
+        val installer = resolveTrustedInstaller(context, intent)
+            ?: return InstallerIntentResult.Failed(
+                "No trusted system package installer is available"
+            )
+
+        intent.component = ComponentName(
+            installer.activityInfo.packageName,
+            installer.activityInfo.name,
+        )
+        return InstallerIntentResult.Ready(intent, uri)
+    }
+
+    fun trustedInstallerPackage(context: Context): String? {
+        val resolutionIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            setDataAndType(
+                Uri.parse("content://${fileProviderAuthority(context)}/ota_updates/update.apk"),
+                APK_MIME_TYPE,
+            )
+        }
+        return resolveTrustedInstaller(context, resolutionIntent)?.activityInfo?.packageName
+    }
+
+    fun revokeReadPermission(context: Context, uri: Uri) {
+        runCatching {
+            context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
-    private fun unregisterReceiver(context: Context, receiver: BroadcastReceiver?) {
-        if (receiver == null) return
-        runCatching { context.unregisterReceiver(receiver) }
+    private fun resolveTrustedInstaller(context: Context, intent: Intent): ResolveInfo? {
+        val packageManager = context.packageManager
+        return queryInstallerActivities(packageManager, intent).firstOrNull { info ->
+            val activityInfo = info.activityInfo ?: return@firstOrNull false
+            if (activityInfo.packageName == context.packageName) return@firstOrNull false
+            val appInfo = activityInfo.applicationInfo ?: return@firstOrNull false
+            UpdateInstallPolicy.isTrustedSystemInstaller(appInfo.flags)
+        }
+    }
+
+    private fun queryInstallerActivities(
+        packageManager: PackageManager,
+        intent: Intent,
+    ): List<ResolveInfo> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.queryIntentActivities(
+                intent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
     }
 }
