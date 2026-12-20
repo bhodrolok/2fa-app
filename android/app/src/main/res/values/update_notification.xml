@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_notification_channel_name">Update status</string>
+    <string name="update_notification_title">2fa updated successfully</string>
+    <string name="update_notification_body">Tap to open version %1$s.</string>
+</resources>

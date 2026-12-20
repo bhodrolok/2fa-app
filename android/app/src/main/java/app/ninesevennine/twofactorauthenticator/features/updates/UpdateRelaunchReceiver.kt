@@ -26,6 +26,11 @@ class UpdateRelaunchReceiver : BroadcastReceiver() {
         )
         UpdateRelaunchStore.clear(appContext)
         if (decision == UpdateRelaunchDecision.DoNotLaunch) return
+        UpdateNotification.notifyUpdateInstalled(
+            context = appContext,
+            versionName = BuildConfig.VERSION_NAME,
+            decision = decision,
+        )
         launchMain(appContext)
     }
 

@@ -36,6 +36,7 @@ import app.ninesevennine.twofactorauthenticator.features.UseIncognitoKeyboard
 import app.ninesevennine.twofactorauthenticator.features.management.ImportResult
 import app.ninesevennine.twofactorauthenticator.features.otpauth.importQRCodeIntoHostages
 import app.ninesevennine.twofactorauthenticator.features.setScreenSecure
+import app.ninesevennine.twofactorauthenticator.features.updates.UpdateNotification
 import app.ninesevennine.twofactorauthenticator.ui.screens.AddCode
 import app.ninesevennine.twofactorauthenticator.ui.screens.AddCodeRoute
 import app.ninesevennine.twofactorauthenticator.ui.screens.BiometricUnlock
@@ -187,6 +188,8 @@ class Main : FragmentActivity() {
     override fun onResume() {
         super.onResume()
 
+        UpdateNotification.onMainResumed(this)
+
         setScreenSecure(this, Config.isUsingScreenSecurity)
 
         if (Signals.requiresAuthentication && !rustInterface.client_has_salt_and_key()) {
@@ -196,6 +199,8 @@ class Main : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+
+        UpdateNotification.onMainStopped()
 
         if (rustInterface.client_has_salt_and_key()) {
             Signals.requiresAuthentication = true
