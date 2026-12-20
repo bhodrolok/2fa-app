@@ -54,10 +54,12 @@ object ApkInstaller {
     suspend fun install(
         context: Context,
         apkFile: File,
+        targetVersionName: String,
         onCommitted: () -> Unit = {},
         onSuccess: () -> Unit = {},
         onFailure: (String) -> Unit = {},
     ): InstallLaunchResult {
+        UpdateRelaunchStore.clear(context)
         if (!apkFile.isFile) {
             return InstallLaunchResult.Failed("Update APK file is missing")
         }
@@ -130,6 +132,7 @@ object ApkInstaller {
                                 intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
                             }
                             if (confirmation == null) {
+                                UpdateRelaunchStore.clear(context)
                                 unregisterReceiver(context, receiverRef)
                                 onFailure("Package installer did not provide a confirmation dialog")
                             } else {
@@ -138,6 +141,7 @@ object ApkInstaller {
                                         confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
                                 } catch (e: Exception) {
+                                    UpdateRelaunchStore.clear(context)
                                     unregisterReceiver(context, receiverRef)
                                     onFailure("Unable to show package installer confirmation")
                                 }
@@ -148,6 +152,7 @@ object ApkInstaller {
                             onSuccess()
                         }
                         else -> {
+                            UpdateRelaunchStore.clear(context)
                             unregisterReceiver(context, receiverRef)
                             onFailure(
                                 message?.takeIf { it.isNotBlank() }
@@ -173,12 +178,14 @@ object ApkInstaller {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
             )
 
+            UpdateRelaunchStore.write(context, targetVersionName)
             activeSession.commit(pendingIntent.intentSender)
             committed = true
             onCommitted()
             return InstallLaunchResult.Started
         } catch (e: CancellationException) {
             if (!committed) {
+                UpdateRelaunchStore.clear(context)
                 if (sessionId >= 0) {
                     runCatching { packageInstaller.abandonSession(sessionId) }
                 }
@@ -189,6 +196,7 @@ object ApkInstaller {
             throw e
         } catch (e: Exception) {
             if (!committed) {
+                UpdateRelaunchStore.clear(context)
                 if (sessionId >= 0) {
                     runCatching { packageInstaller.abandonSession(sessionId) }
                 }
