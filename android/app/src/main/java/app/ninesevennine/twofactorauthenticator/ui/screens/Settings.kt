@@ -1,8 +1,10 @@
 package app.ninesevennine.twofactorauthenticator.ui.screens
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.navigation.NavController
+import app.ninesevennine.twofactorauthenticator.BuildConfig
 import app.ninesevennine.twofactorauthenticator.R
 import app.ninesevennine.twofactorauthenticator.features.KeyStoreAES
 import app.ninesevennine.twofactorauthenticator.features.Locale
@@ -58,6 +62,7 @@ import java.io.IOException
 object SettingsRoute
 
 private const val TAG = "Settings"
+private const val OFFICIAL_REPOSITORY_URL = "https://github.com/bhodrolok/2fa-app"
 
 @Composable
 fun Settings(navController: NavController) {
@@ -72,6 +77,11 @@ fun Settings(navController: NavController) {
     val iconPackName by remember { mutableStateOf(rustInterface.features_icons_name_get()) }
     val hasPassphraseUnlock by remember { mutableStateOf(rustInterface.client_has_salt_and_key()) }
     val hasBiometricUnlock by remember { mutableStateOf(KeyStoreAES.isBiometricAvailable() && KeyStoreAES.hasBiometricKey()) }
+
+    val updateController = remember(scope, context) {
+        UpdateManagerAboutController(context, scope)
+    }
+    val updateState by updateController.state.collectAsState()
 
     var importChoiceNative by remember { mutableStateOf(false) }
     var importResult by remember { mutableIntStateOf(0) }
@@ -417,6 +427,28 @@ fun Settings(navController: NavController) {
                         context.startActivity(intent)
                     }
                 }
+
+                AboutSection(
+                    installedVersionName = BuildConfig.VERSION_NAME,
+                    updateState = updateState,
+                    updatesSupported = BuildConfig.APPLICATION_ID == "io.github.bhodrolok.twofactorauthenticator",
+                    onCheckForUpdates = updateController::checkForUpdates,
+                    onDownloadUpdate = updateController::downloadUpdate,
+                    onInstallUpdate = updateController::installUpdate,
+                    onOpenRepository = {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, OFFICIAL_REPOSITORY_URL.toUri())
+                            context.startActivity(intent)
+                        } catch (e: ActivityNotFoundException) {
+                            Log.e(TAG, "openRepository", e)
+                            Toast.makeText(
+                                context,
+                                R.string.screen_settings_about_repository_open_failed,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                )
 
                 Spacer(modifier = Modifier.height(bottomInset + 64.dp))
             }

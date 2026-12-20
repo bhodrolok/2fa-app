@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in sync with android/gradle/libs.versions.toml and appcore/Cargo.lock.
+  JAVA_VERSION: "25"
+  RUST_VERSION: "1.100.0"
+  RUST_TARGET: aarch64-linux-android
+  ANDROID_PLATFORM: "platforms;android-37.2"
+  ANDROID_BUILD_TOOLS_VERSION: "37.0.0"
+  ANDROID_NDK_VERSION: "30.0.16248370"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Detect changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether build jobs are needed
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Only pull requests may skip the build, and only for docs-only changes.
+          # Pushes to main and manual runs must always verify the new commit.
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! BASE_COMMIT="$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null)"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! CHANGED_FILES="$(git diff --no-renames --name-only "$BASE_COMMIT" "$HEAD_SHA")"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          code_changed=false
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              *.md|docs/*|LICENSE) ;;
+              *)
+                code_changed=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
+          echo "code=${code_changed}"
+
+  build:
+    name: Build and test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools ${{ env.ANDROID_PLATFORM }} build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }} ndk;${{ env.ANDROID_NDK_VERSION }}"
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        shell: bash
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal --target "${RUST_TARGET}"
+          rustup default "${RUST_VERSION}"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('appcore/Cargo.lock', 'appcore/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/jdks
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Run Rust unit tests
+        shell: bash
+        run: cargo test --locked --manifest-path appcore/Cargo.toml
+
+      - name: Build native appcore library
+        shell: bash
+        run: ./build_appcore.sh
+
+      - name: Run Android unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git --no-pager log -1 --format=%ct)" \
+          java -jar android/gradle/wrapper/gradle-wrapper.jar -q -p android \
+            :app:testStandardDebugUnitTest \
+            --no-build-cache --no-configuration-cache --no-daemon
+
+      - name: Build unsigned Android APK
+        shell: bash
+        run: ./build_android.sh standard apk
+
+      - name: Validate APK
+        shell: bash
+        env:
+          APK_PATH: android/app/build/outputs/apk/standard/release/app-standard-release-unsigned-aligned.apk
+        run: |
+          set -euo pipefail
+          MIN_SDK="$(sed -n 's/.*minSdk = \([0-9]*\).*/\1/p' android/app/build.gradle.kts)"
+          TARGET_SDK="$(sed -n 's/.*targetSdk = \([0-9]*\).*/\1/p' android/app/build.gradle.kts)"
+          test -f "$APK_PATH"
+
+          BADGING="$("$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/aapt2" dump badging "$APK_PATH")"
+          grep -qx "minSdkVersion:'${MIN_SDK}'" <<< "$BADGING"
+          grep -qx "targetSdkVersion:'${TARGET_SDK}'" <<< "$BADGING"
+
+          APK_ENTRIES="$(unzip -Z1 "$APK_PATH")"
+          grep -qx 'lib/arm64-v8a/libappcore.so' <<< "$APK_ENTRIES"
+          UNEXPECTED_ABIS="$(grep '^lib/' <<< "$APK_ENTRIES" | grep -v '^lib/arm64-v8a/' || true)"
+          if [[ -n "$UNEXPECTED_ABIS" ]]; then
+            echo "APK contains native libraries for an unexpected ABI:" >&2
+            echo "$UNEXPECTED_ABIS" >&2
+            exit 1
+          fi
+
+          unzip -p "$APK_PATH" lib/arm64-v8a/libappcore.so > "$RUNNER_TEMP/libappcore.so"
+          FILE_INFO="$(file "$RUNNER_TEMP/libappcore.so")"
+          [[ "$FILE_INFO" == *"ARM aarch64"* ]]
+
+          "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/zipalign" -c -P 16 4 "$APK_PATH"
+          echo "APK validated: minSdk=${MIN_SDK}, targetSdk=${TARGET_SDK}, ABI=arm64-v8a"
+
+      - name: Upload APK and native library
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: 2fa-standard-release-unsigned
+          path: |
+            android/app/build/outputs/apk/standard/release/app-standard-release-unsigned-aligned.apk
+            appcore/target/jniLibs/arm64-v8a/libappcore.so
+          if-no-files-found: error
+          retention-days: 1
